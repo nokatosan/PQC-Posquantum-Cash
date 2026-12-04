@@ -58,6 +58,14 @@ GENESIS_WORK = _env_int("PQCC_GENESIS_WORK", 20)
 # Modo test EXPLICITO: desactiva el DAA (la dificultad queda fija en la
 # del genesis). Nunca se activa por defecto ni de forma silenciosa.
 TESTNET = os.environ.get("PQCC_TESTNET", "").lower() in ("1", "true", "yes")
+# Mensaje opcional dentro del data del coinbase del genesis (marca de
+# tiempo historica verificable on-chain). Solo afecta al genesis que se
+# MINA localmente; los validadores no lo exigen (el genesis es
+# autodeclarado). Se sanea: sin ';' ni saltos de linea, max 120 chars.
+GENESIS_MSG = "".join(
+    c for c in os.environ.get("PQCC_GENESIS_MSG", "")
+    if c not in ";\r\n"
+).strip()[:120]
 
 U256_MAX = (1 << 256) - 1
 GENESIS_TARGET = U256_MAX >> GENESIS_WORK
@@ -158,7 +166,7 @@ def add_grant_pregenesis(datadir, address: str, value: int,
 
 
 class Blockchain:
-    def __init__(self, datadir: str = "."):
+    def __init__(self, datadir: str = ".", create_genesis: bool = True):
         self.datadir = Path(datadir)
         self.datadir.mkdir(parents=True, exist_ok=True)
         self.chain_file = self.datadir / "pqcc_chain.bin"
@@ -170,7 +178,10 @@ class Blockchain:
         self.grants = []        # lista de grants (config node-local)
         self._spent_inputs = set()  # outpoints gastados (para no revivir grants)
         self._load()
-        if not self.chain:
+        # create_genesis=False: nodo que sincroniza desde la red — el
+        # bloque 0 llega por P2P (el genesis es autodeclarado, cada nodo
+        # que minara el suyo produciria un block_hash distinto).
+        if not self.chain and create_genesis:
             self._create_genesis()
 
     # ---------- persistencia ----------
@@ -272,9 +283,12 @@ class Blockchain:
         burn_addr = "pq" + hashlib.sha3_256(b"pqcc-genesis").hexdigest()
         # El commitment de grants queda dentro del txid del coinbase ->
         # cubierto por merkle_root y block_hash: es consenso, no config.
+        extra = f"grants:{self.grants_commitment()}"
+        if GENESIS_MSG:
+            extra += f";msg:{GENESIS_MSG}"
         cb = coinbase_tx(
             0, burn_addr, self.subsidy_for_height(0),
-            extra=f"grants:{self.grants_commitment()}",
+            extra=extra,
         )
         block = {
             "index": 0,
@@ -385,14 +399,23 @@ class Blockchain:
         """Valida un bloque completo. Devuelve las fees totales."""
         if block["index"] != len(self.chain):
             raise ValueError("indice de bloque incorrecto")
-        if block["prev_hash"] != codec.block_hash(self.chain[-1]):
+        expected_prev = (
+            codec.block_hash(self.chain[-1]) if self.chain else GENESIS_PREV
+        )
+        if block["prev_hash"] != expected_prev:
             raise ValueError("prev_hash incorrecto")
-        expected_bits = self.required_bits(block["index"])
-        if block["bits"] != expected_bits:
-            raise ValueError(
-                f"dificultad invalida: bits={block['bits']} "
-                f"requerido={expected_bits}"
-            )
+        if block["index"] == 0:
+            # genesis autodeclarado: bits canonicos (sin regla DAA
+            # externa) + PoW + commitment de grants en el coinbase.
+            if not codec.bits_canonical(block["bits"]):
+                raise ValueError("genesis: bits no canonico")
+        else:
+            expected_bits = self.required_bits(block["index"])
+            if block["bits"] != expected_bits:
+                raise ValueError(
+                    f"dificultad invalida: bits={block['bits']} "
+                    f"requerido={expected_bits}"
+                )
         if not codec.pow_ok(block):
             raise ValueError("proof-of-work insuficiente")
         txs = block["transactions"]
@@ -402,6 +425,15 @@ class Blockchain:
             raise ValueError("mas de un coinbase en el bloque")
         if codec.merkle_root([codec.tx_id(t) for t in txs]).hex() != block["merkle_root"]:
             raise ValueError("merkle root incorrecto")
+        if block["index"] == 0:
+            # el genesis recibido por red debe comprometer los grants
+            # locales: grants:<sha3-256> en el data del coinbase.
+            fields = txs[0].get("data", "").split(";")
+            if f"grants:{self.grants_commitment()}" not in fields:
+                raise ValueError(
+                    "genesis: grants commitment no coincide con "
+                    "pqcc_grants.json local"
+                )
 
         utxo_view = dict(self.utxo)
         spent_global = set()
@@ -435,6 +467,39 @@ class Blockchain:
         if cb_out > expected_subsidy + total_fees:
             raise ValueError("coinbase reclama mas que subsidy + fees")
         return total_fees
+
+    def accept_block(self, block: dict) -> bool:
+        """Incorpora un bloque recibido por red (sync P2P).
+
+        Validacion completa e identica a `mine`/`validate_block`.
+        Devuelve True si el bloque es nuevo; False si ya lo teniamos.
+        Lanza ValueError si el bloque es invalido o divergente.
+        """
+        if self.chain and block["index"] < len(self.chain):
+            if codec.block_hash(block) == codec.block_hash(
+                self.chain[block["index"]]
+            ):
+                return False
+            raise ValueError(
+                "bloque divergente en altura ya conocida "
+                "(reorgs no soportados en el MVP)"
+            )
+        if block["index"] > len(self.chain):
+            raise ValueError("bloque fuera de orden: falta historial")
+        self.validate_block(block)
+        self.chain.append(block)
+        self._apply_block(block)
+        # purgar del mempool txs que gasten outpoints ya consumidos
+        if self.mempool:
+            spent = set(self._spent_inputs)
+            self.mempool = [
+                t for t in self.mempool
+                if not any(
+                    (i["txid"], i["vout"]) in spent for i in t["inputs"]
+                )
+            ]
+        self._save()
+        return True
 
     def _apply_block(self, block: dict):
         height = block["index"]

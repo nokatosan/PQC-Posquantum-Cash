@@ -22,6 +22,7 @@ pqcc/                  # nodo y cadena (Python)
   crypto.py            # ML-DSA (FIPS 204), direcciones, hashes
   codec.py             # UNICO formato de consenso (binario canonico)
   chain.py             # bloques, UTXO, PoW/DAA, emision, madurez, grants
+  net.py               # capa P2P minima (TCP): handshake, sync, relay
   wallet.py            # keygen / carga de wallets
   node.py              # CLI: python -m pqcc <cmd>
   __main__.py          # entrypoint
@@ -123,6 +124,62 @@ que:
 compromete los bits del genesis criptograficamente via `prev_hash` del
 bloque 1 y el DAA propaga desde ellos. Especificacion completa y
 reproduccion: **[docs/GENESIS.md](docs/GENESIS.md)**.
+
+**Implicacion para la red**: como el genesis es autodeclarado, dos
+nodos que minaran el suyo producirian `block_hash` distintos y NO
+convergerian. Por eso un nodo que se une a la red **no crea genesis
+propio**: lo descarga del seed (`create_genesis=False` en
+`Blockchain`, usado por `node --connect` y `sync`). El nodo que une
+debe tener el mismo `pqcc_grants.json` que el seed — el commitment del
+genesis se verifica on-chain y un archivo distinto hace rechazar el
+bloque 0.
+
+## Red P2P
+
+Capa minima en `pqcc/net.py` (TCP, tramas `u32le len | u8 cmd |
+payload`):
+
+| cmd | direccion | proposito |
+|---|---|---|
+| `VER` | ambos | handshake: height + tip hash |
+| `GETBLOCKS` | peer -> seed | pedir bloques desde una altura |
+| `BLOCK` | seed -> peer | un bloque (`serialize_block`) |
+| `DONE` | seed -> peer | fin de la lista de bloques |
+| `TX` | broadcast | tx de mempool (`serialize_tx`) |
+
+- **Sincronizacion**: el peer envia `GETBLOCKS` con su altura; el seed
+  responde con todos los bloques hasta la punta y `DONE`. Cada bloque
+  recibido pasa por `Blockchain.accept_block` → `validate_block`
+  completo (PoW, DAA, merkle, firmas, grants, emision). El genesis
+  tambien se valida (bits canonicos + commitment de grants).
+- **Mempool**: las txs se emiten como `TX` a todos los peers conectados
+  (broadcast simple, sin inv/getdata ni relay multinivel en el MVP).
+- **Sin autenticacion ni cifrado** (MVP): la seguridad la da el
+  consenso — datos invalidos se rechazan, un peer malicioso solo
+  desperdicia ancho de banda.
+- No hay reorgs: `accept_block` rechaza bloques en alturas ya
+  conocidas con hash distinto.
+
+### Conectar un nodo a un seed
+
+```powershell
+# sincronizacion puntual (una pasada) desde un seed publico:
+python -m pqcc --datadir mi_nodo sync --connect SEED_IP:PUERTO
+
+# nodo persistente: escucha peers y sincroniza con seeds cada 30 s:
+python -m pqcc --datadir mi_nodo node --listen 0.0.0.0:8333 --connect SEED_IP:PUERTO
+# mas seeds: repetir --connect SEED2:PUERTO --connect SEED3:PUERTO
+```
+
+> **Importante**: si el datadir esta vacio y usas `--connect`, NO se
+> crea genesis local — el bloque 0 (con el commitment de grants de la
+> red) llega del seed. Copia el `pqcc_grants.json` publico de la red a
+> tu datadir **antes** del primer `sync`/`node`, o el genesis se
+> rechazara por commitment.
+
+Prueba automatica de sincronizacion real entre dos nodos:
+`python -m unittest tests.test_p2p -v` (levanta dos nodos TCP en
+127.0.0.1, sincroniza desde el bloque 0 y verifica con `pqcc-check`).
 
 ### DAA — ajuste dinamico de dificultad
 
@@ -240,6 +297,9 @@ python -m pqcc --datadir <DIR> <cmd>
   info                               estado de la cadena
   dump    [--out chain_dump.json]      volcado JSON (no consenso)
   verify  [--rust <ruta>]              validacion completa via Rust
+  sync    --connect HOST:PUERTO        sincroniza una vez desde un seed
+  node    [--listen H:P] [--connect H:P ...] [--sync-interval S]
+                                      nodo P2P persistente
 ```
 
 ## Variables de entorno
@@ -255,6 +315,7 @@ python -m pqcc --datadir <DIR> <cmd>
 | `PQCC_BLOCK_TIME` | `600` | Tiempo objetivo por bloque (s) |
 | `PQCC_RETARGET` | `144` | Bloques por ventana DAA |
 | `PQCC_GENESIS_WORK` | `20` | Dificultad de MINAR el genesis (no consenso) |
+| `PQCC_GENESIS_MSG` | — | Mensaje opcional en el `data` del coinbase del genesis (max 120 chars, sin `;`) |
 | `PQCC_TESTNET` | — | `1`/`true`/`yes` desactiva el DAA |
 
 Las variables `PQCC_*` de emision/consenso deben ser identicas en todos
@@ -277,9 +338,32 @@ PoW valido, y rechazo de grants alterados por commitment.
 Guia de ejecucion completa (wallet + grants + verify):
 **[PRUEBAS.md](PRUEBAS.md)**.
 
+## Checklist release v0.1.0
+
+- [x] Codigo Python (`pqcc/`) + verificador Rust (`pqcc-check`) con el
+      mismo consenso; suite `tests/` (consenso + P2P) en verde.
+- [x] Datos fuera del repo: `*.json`, `pqcc_chain.bin`,
+      `pqcc_mempool.bin`, `pqcc_grants.bin` y datadirs ignorados por
+      `.gitignore` (verificado con `git check-ignore`).
+- [x] Grants anclados al genesis por commitment SHA3-256; solo
+      definibles pre-genesis.
+- [x] Genesis con mensaje verificable on-chain: `PQCC_GENESIS_MSG`
+      (max 120 chars, sin `;`) se incrusta como `;msg:<texto>` en el
+      `data` del coinbase — definirlo ANTES del primer minado de
+      mainnet junto con los grants.
+- [ ] Antes del lanzamiento mainnet: fijar `pqcc_grants.json` publico
+      (los 2 grants del creador), minar el genesis con
+      `PQCC_GENESIS_WORK` y `PQCC_GENESIS_MSG` definitivos, publicar el
+      seed (`node --listen`) y el `pqcc_grants.json` para que los peers
+      puedan validar el commitment.
+- [ ] Release binaria: `cargo build --release` en `rust/` produce
+      `pqcc-check`; el resto es Python puro (`requirements.txt`:
+      `pqcrypto`).
+
 ## Limitaciones del MVP
 
-- Sin red P2P, sin reorgs, sin wallets HD.
+- Sin reorgs, sin wallets HD, sin inv/getdata ni relay multinivel.
+- P2P sin autenticacion ni cifrado (MVP); la validez la da el consenso.
 - Los grants son UTXOs sinteticos definidos solo en genesis.
 - `chain.bin`/`mempool.bin` se reescriben completos al guardar.
 - PoW en SHA256d (compromiso de hash, no de claves).

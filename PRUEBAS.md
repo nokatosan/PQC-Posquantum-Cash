@@ -188,7 +188,9 @@ rechazo de grants alterados por commitment.
   Grover ~2^128, a la par de ML-DSA-65).
 - **Firmas ML-DSA ~5.3 KB por input**. Falcon-512 (~1.5 KB) es mejora
   futura.
-- Sin red P2P, sin reorgs, sin wallets HD.
+- P2P minima (TCP): `node`/`sync` para unir nodos a un seed; sin
+  reorgs, sin wallets HD, sin inv/getdata ni relay multinivel.
+- Prueba de red automatizada: `python -m unittest tests.test_p2p -v`.
 - **Ojo**: el formato binario cambió (header con `bits`). Los
   `pqcc_chain.bin` de versiones anteriores son incompatibles — usa un
   datadir nuevo.

@@ -183,6 +183,58 @@ def cmd_dump(args):
           f"({Path(args.out).stat().st_size} bytes, solo depuracion)")
 
 
+def _parse_hostport(s: str):
+    host, _, port = s.rpartition(":")
+    if not host or not port.isdigit():
+        raise ValueError(f"host:puerto invalido: {s!r}")
+    return host, int(port)
+
+
+def cmd_node(args):
+    """Nodo P2P persistente: escucha y sincroniza con seeds.
+
+    Si se indica --connect y el datadir esta vacio, NO se crea un genesis
+    local: el bloque 0 llega del seed (los genesis autodeclarados de dos
+    nodos serian distintos)."""
+    from .net import NetNode
+
+    want_connect = bool(args.connect)
+    bc = Blockchain(args.datadir, create_genesis=not want_connect)
+    net = NetNode(bc)
+    if args.listen:
+        host, port = _parse_hostport(args.listen)
+        actual = net.listen(host, port)
+        print(f"[net] escuchando en {host}:{actual}")
+    for seed in args.connect or []:
+        try:
+            net.seeds.append(_parse_hostport(seed))
+        except ValueError as e:
+            print(f"error: {e}", file=sys.stderr)
+            sys.exit(1)
+    if not args.listen and not net.seeds:
+        print("error: indica --listen HOST:PUERTO y/o --connect SEED:PUERTO",
+              file=sys.stderr)
+        sys.exit(1)
+    net.serve(sync_interval=args.sync_interval)
+
+
+def cmd_sync(args):
+    """Sincronizacion puntual desde un seed (una sola pasada)."""
+    from .net import NetNode
+
+    host, port = _parse_hostport(args.connect)
+    # sin genesis local si la cadena esta vacia: el bloque 0 viene del seed
+    bc = Blockchain(args.datadir, create_genesis=False)
+    if bc.chain:
+        print(f"cadena local: {len(bc.chain)} bloques (height "
+              f"{len(bc.chain) - 1})")
+    else:
+        print("datadir vacio: se descargara el genesis del seed")
+    net = NetNode(bc)
+    got = net.sync_from(host, port, timeout=args.timeout)
+    print(f"sync completo: +{got} bloques, height={len(bc.chain) - 1}")
+
+
 def cmd_verify(args):
     """Validacion completa de la cadena con el binario Rust pqcc-check."""
     rust_bin = args.rust or str(
@@ -272,6 +324,21 @@ def main():
     sp = sub.add_parser("verify", help="validacion completa via Rust")
     sp.add_argument("--rust", default=None, help="ruta al binario pqcc-check")
     sp.set_defaults(fn=cmd_verify)
+
+    sp = sub.add_parser("sync", help="sincroniza la cadena desde un seed")
+    sp.add_argument("--connect", required=True,
+                    help="seed como HOST:PUERTO")
+    sp.add_argument("--timeout", type=float, default=60.0)
+    sp.set_defaults(fn=cmd_sync)
+
+    sp = sub.add_parser("node", help="nodo P2P persistente (seed/peer)")
+    sp.add_argument("--listen", default=None,
+                    help="HOST:PUERTO para aceptar peers")
+    sp.add_argument("--connect", action="append", default=[],
+                    help="seed HOST:PUERTO (repetible)")
+    sp.add_argument("--sync-interval", type=float, default=30.0,
+                    help="segundos entre sincronizaciones con seeds")
+    sp.set_defaults(fn=cmd_node)
 
     args = p.parse_args()
     args.fn(args)

@@ -17,6 +17,12 @@ genesis y del commitment de grants).
 | `merkle_root` | merkle de un solo txid: el del coinbase |
 | transacciones | exactamente 1: el coinbase del génesis |
 
+Si `PQCC_GENESIS_MSG` esta definida al minar, el `data` del coinbase
+queda `height:0;grants:<hex>;msg:<texto>` — mensaje verificable
+on-chain (marca de tiempo historica), max 120 chars, sin `;`. Los
+validadores no lo exigen: es parte del genesis autodeclarado que la red
+descarga, no un parametro de consenso.
+
 ### Coinbase del génesis
 
 - `inputs`: un único input centinela `{txid: "00"*32, vout: 0xFFFFFFFF,
@@ -146,6 +152,17 @@ PY
 El valor impreso debe coincidir con el sufijo `grants:` del campo
 `data` del coinbase del bloque 0 (`python -m pqcc --datadir <dir>
 dump` permite inspeccionarlo en JSON de depuración).
+
+## Genesis y sincronización P2P
+
+Un nodo que se une a una red existente **no debe crear su propio
+genesis**: `Blockchain(datadir, create_genesis=False)` deja la cadena
+vacía y el bloque 0 llega por P2P (`sync`/`node --connect` en
+`node.py`). El bloque recibido se valida igual que cualquier otro
+(`accept_block` → `validate_block`): bits canónicos, PoW, coinbase,
+merkle y —critico— el campo `grants:<commitment>` del `data` debe
+coincidir con el `pqcc_grants.json` local. Por eso todo nodo de la red
+comparte el mismo archivo de grants público.
 
 ## Notas
 
