@@ -4,6 +4,7 @@ Guía paso a paso. Modelo de emisión: **liberación por minería +
 halving cada 3 años**, subsidy inicial **100**, tope **31.000.000**,
 **DAA de dificultad** cada 144 bloques (target compacto estilo nBits),
 grants premine **anclados al genesis** por commitment SHA3-256.
+Especificación del bloque génesis: [docs/GENESIS.md](docs/GENESIS.md).
 
 ## 0. Requisitos
 
