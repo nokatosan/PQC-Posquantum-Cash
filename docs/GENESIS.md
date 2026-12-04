@@ -125,7 +125,7 @@ $ADDR = (Get-Content <dir>\wallet.json | ConvertFrom-Json).address
 
 # 2) grants ANTES del genesis (orden da igual: encode_grants ordena por id)
 python -m pqcc --datadir <dir> grant --to $ADDR --amount 10000 --lock-seconds 31536000
-python -m pqcc --datadir <dir> grant --to $ADDR --amount 1000000 --lock-seconds 126144000
+python -m pqcc --datadir <dir> grant --to $ADDR --amount 1000000 --lock-seconds 94608000
 
 # 3) primer bloque -> crea y mina el genesis
 $env:PQCC_GENESIS_WORK=14     # opcional: mas rapido; no afecta a verify

@@ -43,8 +43,9 @@ $ADDR = "pq<PEGA_AQUI_TU_DIRECCION>"
 # 3) grant A: 10.000 tokens bloqueados 1 año (365 dias = 31.536.000 s)
 python -m pqcc --datadir pqccdata grant --to $ADDR --amount 10000 --lock-seconds 31536000
 
-# 4) grant B: 1.000.000 tokens bloqueados 4 años (4*365 = 126.144.000 s)
-python -m pqcc --datadir pqccdata grant --to $ADDR --amount 1000000 --lock-seconds 126144000
+# 4) grant B: 1.000.000 tokens bloqueados 3 años (= 157.680 bloques,
+#    el primer halving; 3*365 = 94.608.000 s)
+python -m pqcc --datadir pqccdata grant --to $ADDR --amount 1000000 --lock-seconds 94608000
 
 # 5) primer bloque -> crea el genesis y ANCLA el commitment de grants
 $env:PQCC_GENESIS_WORK=14        # ~16k hashes, segundos por bloque
