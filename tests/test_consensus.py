@@ -154,6 +154,40 @@ class TestDAA(unittest.TestCase):
         self.assertEqual(bc.chain[0]["bits"], GENESIS_BITS)
 
 
+class TestGenesisMessage(unittest.TestCase):
+    def test_genesis_msg_en_coinbase(self):
+        # GENESIS_MSG se lee al importar chain.py; lo parcheamos y
+        # minamos un genesis nuevo en un datadir temporal.
+        import pqcc.chain as chain_mod
+        old = chain_mod.GENESIS_MSG
+        chain_mod.GENESIS_MSG = "PosQuantum Cash mainnet - test"
+        try:
+            d = tempfile.mkdtemp(prefix="pqcc_msg_")
+            bc = Blockchain(d)
+            data = bc.chain[0]["transactions"][0]["data"]
+            self.assertIn("msg:PosQuantum Cash mainnet - test", data)
+            self.assertIn("grants:", data)
+        finally:
+            chain_mod.GENESIS_MSG = old
+
+    def test_grants_bloqueados_tras_genesis(self):
+        d = tempfile.mkdtemp(prefix="pqcc_postgrant_")
+        bc = Blockchain(d)  # crea genesis
+        with self.assertRaises(ValueError) as ctx:
+            bc.add_grant("pq" + "44" * 32, 1000, 60)
+        self.assertIn("genesis", str(ctx.exception))
+
+    def test_accept_block_rechaza_divergencia(self):
+        d = tempfile.mkdtemp(prefix="pqcc_div_")
+        bc = Blockchain(d)
+        # un "genesis alternativo" (nonce distinto => block_hash distinto)
+        # no puede aceptarse sobre una cadena que ya tiene bloque 0
+        alt = dict(bc.chain[0])
+        alt["nonce"] = alt["nonce"] + 1
+        with self.assertRaises(ValueError):
+            bc.accept_block(alt)
+
+
 class TestGrants(unittest.TestCase):
     def test_commitment_anclado_y_rechazo(self):
         d = tempfile.mkdtemp(prefix="pqcc_grant_")
