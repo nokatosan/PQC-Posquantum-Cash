@@ -106,8 +106,11 @@ Regla de consenso (idéntica en `chain.py` y `main.rs`):
 - Fuera de ventana, `bits` debe ser idéntico al del bloque anterior.
 - **`PQCC_TESTNET=1`** (explícito, nunca silencioso): desactiva el DAA
   y fija `bits` al del bloque anterior — útil para tests rápidos.
-  `pqcc-check --testnet` replica el modo. `PQCC_GENESIS_WORK` fija el
-  trabajo del genesis (default 20 → ~2²⁰ hashes).
+  `pqcc-check --testnet` replica el modo.
+- **Genesis autodeclarado**: `PQCC_GENESIS_WORK` (default 20 → ~2²⁰
+  hashes) solo controla qué tan difícil es *minerar* el bloque 0. Sus
+  `bits` se aceptan si son canónicos y tienen PoW válido — el DAA
+  propaga desde ellos. `verify` no depende de las env vars de minado.
 
 ## Limitaciones del MVP
 

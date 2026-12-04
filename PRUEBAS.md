@@ -19,11 +19,14 @@ El binario queda en `rust/target/release/pqcc-check(.exe)`; `verify`
 lo encuentra solo y recibe los parámetros de consenso automáticamente
 (subsidy, halving, retarget, genesis-work, testnet).
 
-> **Dificultad**: ya no hay flag `--difficulty`. El genesis fija el
-> trabajo con `PQCC_GENESIS_WORK` (default 20 ≈ 2²⁰ hashes/bloque, y el
-> DAA lo ajusta después). Para demos rápidas usa
-> `$env:PQCC_GENESIS_WORK=10` (o menor). `$env:PQCC_TESTNET=1`
-> desactiva el DAA y mantiene `bits` fijo.
+> **Dificultad**: ya no hay flag `--difficulty`. `PQCC_GENESIS_WORK`
+> (default 20 ≈ 2²⁰ hashes) controla solo qué tan difícil es **minar** el
+> bloque 0: los `bits` del genesis son autodeclarados y cualquier
+> validador los acepta si son canónicos y tienen PoW válido (el DAA
+> propaga desde ellos). Por eso `verify` pasa igual minaras con work=14
+> o work=20 — ya no hace falta mantener el env var al verificar.
+> Para demos rápidas usa `$env:PQCC_GENESIS_WORK=10` (o menor).
+> `$env:PQCC_TESTNET=1` desactiva el DAA y mantiene `bits` fijo.
 
 ## 1. Arranque inicial: wallet + grants (PowerShell)
 

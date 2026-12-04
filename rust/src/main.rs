@@ -139,9 +139,17 @@ fn daa_bits(prev_bits: u32, t_old: u64, t_new: u64,
     bits_from_target(t256)
 }
 
+fn bits_canonical(bits: u32) -> bool {
+    let t = target_from_bits(bits);
+    t != U256::zero() && bits_from_target(t) == bits
+}
+
 fn required_bits(height: u64, blocks: &[Block], p: &Params) -> u32 {
     if height == 0 {
-        return genesis_bits(p.genesis_work);
+        // genesis autodeclarado: sus bits son los que mino, la cadena los
+        // compromete via prev_hash y el DAA propaga desde ellos. Se
+        // exige codificacion canonica + PoW (checks aparte en el loop).
+        return blocks[0].bits;
     }
     let prev = &blocks[(height - 1) as usize];
     if p.testnet || height % p.retarget_interval != 0 {
@@ -525,7 +533,12 @@ fn main() {
             exit(1);
         }
 
-        // 2) DAA + PoW: bits exigidos por consenso y target valido
+        // 2) DAA + PoW: bits exigidos por consenso y target valido.
+        // genesis (n==0): autodeclarado -> solo canonicalidad + PoW.
+        if !bits_canonical(block.bits) {
+            eprintln!("bloque {}: bits no canonico ({:#x})", block.index, block.bits);
+            exit(1);
+        }
         let expected_bits = required_bits(n as u64, &blocks, &p);
         if block.bits != expected_bits {
             eprintln!(

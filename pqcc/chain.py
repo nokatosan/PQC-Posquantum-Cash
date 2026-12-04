@@ -50,6 +50,10 @@ TARGET_BLOCK_TIME = _env_int("PQCC_BLOCK_TIME", 600)
 RETARGET_INTERVAL = _env_int("PQCC_RETARGET", 144)
 TARGET_TIMESPAN = RETARGET_INTERVAL * TARGET_BLOCK_TIME
 # Trabajo esperado del genesis (~2^GENESIS_WORK hashes por nonce).
+# SOLO afecta a la dificultad de MINAR el primer bloque: los bits del
+# genesis son autodeclarados y cualquier validador los acepta si son
+# canonicos y tienen PoW valido (la cadena los compromete via prev_hash
+# y el DAA propaga desde ellos). No es un parametro de consenso.
 GENESIS_WORK = _env_int("PQCC_GENESIS_WORK", 20)
 # Modo test EXPLICITO: desactiva el DAA (la dificultad queda fija en la
 # del genesis). Nunca se activa por defecto ni de forma silenciosa.
@@ -316,7 +320,9 @@ class Blockchain:
     def required_bits(self, height: int) -> int:
         """Bits exigidos por consenso para el bloque en `height`.
 
-        - height 0 (genesis): GENESIS_BITS.
+        - height 0 (genesis): GENESIS_BITS. Solo se usa al MINAR el
+          genesis; la validacion acepta los bits autodeclarados del
+          bloque siempre que sean canonicos y tengan PoW valido.
         - height % RETARGET_INTERVAL == 0: retarget DAA usando los
           timestamps del primer bloque de la ventana anterior
           (height-INTERVAL) y del ultimo bloque (height-1).

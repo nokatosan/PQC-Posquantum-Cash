@@ -254,6 +254,14 @@ def pow_ok(block: dict) -> bool:
     return h <= target_from_bits(block["bits"])
 
 
+def bits_canonical(bits: int) -> bool:
+    """True sii `bits` es la codificacion compacta canonica de su target
+    y el target es > 0. Se exige sobre todo en el genesis, cuyos bits son
+    autodeclarados (no hay regla DAA externa que los fije)."""
+    t = target_from_bits(bits)
+    return t > 0 and bits_from_target(t) == bits
+
+
 # ---------- grants (allocations ancladas al genesis) ----------
 #
 # Los grants NO son consenso por si mismos: su compromiso
