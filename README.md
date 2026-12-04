@@ -110,40 +110,47 @@ consenso; solo existe como volcado de depuracion (`dump`).
 - `bits_from_target` produce la codificacion canonica; `bits_canonical`
   exige round-trip exacto + target > 0.
 
-### Bloque genesis (autodeclarado)
+### Bloque genesis (fijado en mainnet)
 
-El bloque 0 **no tiene regla DAA externa**: sus `bits` son los que el
-minero eligio. Cualquier validador (Python o Rust) los acepta siempre
-que:
+En **mainnet el bloque 0 esta FIJADO en codigo** — no es autodeclarado:
 
-1. `bits` sea canonico (`bits_canonical`: round-trip + target > 0).
-2. `pow_ok(block)`: `SHA256d(header) <= target_from_bits(bits)`.
-3. El resto del consenso del bloque sea valido (coinbase, grants
-   commitment, merkle, subsidy, UTXOs sinteticos de grants).
+```
+MAINNET_GENESIS_HASH =
+  00000b53c8efe6bfd37ad5874cd7e5b58b068c87d87292e85a7715094f1a4dd2
+MAINNET_GENESIS_GRANTS_COMMITMENT =
+  622e20a07efb49113ede6d8b05a8caec928a62c5a200f4e2aeba4662d8aec864
+```
 
-`PQCC_GENESIS_WORK` (default 20 → ~2^20 hashes esperados) controla
-**solo la dificultad de minar** el genesis. No es parametro de consenso:
-`verify` pasa igual con work=14, 20 o sin la variable. La cadena
-compromete los bits del genesis criptograficamente via `prev_hash` del
-bloque 1 y el DAA propaga desde ellos. Especificacion completa y
-reproduccion: **[docs/GENESIS.md](docs/GENESIS.md)**.
+(definidos en `pqcc/chain.py` y `rust/src/main.rs`). Cualquier bloque
+0 con `block_hash` distinto es **rechazado** al cargar la cadena
+(`Blockchain`), al minar/`accept_block` (P2P) y por `pqcc-check`.
+
+`PQCC_GENESIS_WORK` (default 20 → ~2^20 hashes esperados) ya **no
+interviene en mainnet**: solo controla la dificultad de MINAR un
+genesis en modo desarrollo. La cadena compromete los bits del genesis
+via `prev_hash` del bloque 1 y el DAA propaga desde ellos.
+Especificacion completa: **[docs/GENESIS.md](docs/GENESIS.md)**.
 
 El genesis se crea automaticamente la primera vez que se instancia
-`Blockchain` sobre un datadir vacio (cualquier comando `info`, `mine`,
-`balance`, etc.). Por eso `mine --blocks 1` en un datadir nuevo produce
-**génesis + bloque 1** (height=1); el bloque 0 nunca se mina "a mano".
+`Blockchain` sobre un datadir vacio **solo en modo desarrollo**
+(`PQCC_DEV_GENESIS=1` o `PQCC_TESTNET=1`). En mainnet un datadir vacio
+**no crea genesis**: falla con un error que indica sincronizar desde un
+seed (`sync --connect` / `node --connect`). Por eso `mine --blocks 1`
+en un datadir dev nuevo produce **génesis + bloque 1** (height=1);
+el bloque 0 nunca se mina "a mano" en mainnet.
 `PQCC_GENESIS_MSG` (opcional, max 120 chars, sin `;`) se incrusta como
-`;msg:<texto>` en el `data` del coinbase — definirlo junto con los
-grants **antes** del primer comando sobre el datadir.
+`;msg:<texto>` en el `data` del coinbase — solo aplica al genesis
+minado en modo desarrollo.
 
-**Implicacion para la red**: como el genesis es autodeclarado, dos
-nodos que minaran el suyo producirian `block_hash` distintos y NO
-convergerian. Por eso un nodo que se une a la red **no crea genesis
-propio**: lo descarga del seed (`create_genesis=False` en
-`Blockchain`, usado por `node --connect` y `sync`). El nodo que une
-debe tener el mismo `pqcc_grants.json` que el seed — el commitment del
-genesis se verifica on-chain y un archivo distinto hace rechazar el
-bloque 0.
+**Implicacion para la red**: en mainnet el bloque 0 es unico y esta en
+el codigo — dos nodos ya no pueden divergir en el genesis. Un nodo que
+se une **no crea genesis propio**: lo descarga del seed
+(`create_genesis=False` en `Blockchain`, usado por `node --connect` y
+`sync`). El nodo que une debe tener el mismo `pqcc_grants.json` que el
+seed — el commitment del genesis se verifica on-chain y un archivo
+distinto hace rechazar el bloque 0. En modo desarrollo
+(`PQCC_DEV_GENESIS=1`) el genesis vuelve a ser autodeclarado y cada
+nodo dev crea el suyo.
 
 ## Red P2P
 
@@ -291,7 +298,8 @@ Uso directo:
 ```bash
 pqcc-check <chain.bin> <grants.bin> [--subsidy N] [--halving N] \
     [--max-money N] [--maturity N] [--retarget N] [--block-time N] \
-    [--genesis-work N] [--algo mldsa44|mldsa65|mldsa87] [--testnet]
+    [--genesis-work N] [--algo mldsa44|mldsa65|mldsa87] [--testnet] \
+    [--dev-genesis]
 ```
 
 Salida: `OK: N bloques, M txs, K firmas verificadas, supply=S` o error
@@ -329,9 +337,10 @@ python -m pqcc --datadir <DIR> <cmd>
 | `PQCC_LOCK_SECONDS` | `63072000` | Bloqueo por defecto de grants (2 anos) |
 | `PQCC_BLOCK_TIME` | `600` | Tiempo objetivo por bloque (s) |
 | `PQCC_RETARGET` | `144` | Bloques por ventana DAA |
-| `PQCC_GENESIS_WORK` | `20` | Dificultad de MINAR el genesis (no consenso) |
-| `PQCC_GENESIS_MSG` | — | Mensaje opcional en el `data` del coinbase del genesis (max 120 chars, sin `;`) |
-| `PQCC_TESTNET` | — | `1`/`true`/`yes` desactiva el DAA |
+| `PQCC_GENESIS_WORK` | `20` | Dificultad de MINAR un genesis en modo dev (no consenso, no mainnet) |
+| `PQCC_GENESIS_MSG` | — | Mensaje opcional en el `data` del coinbase del genesis dev (max 120 chars, sin `;`) |
+| `PQCC_DEV_GENESIS` | — | `1`/`true`/`yes` permite genesis autodeclarado (cadenas dev; implica `PQCC_TESTNET` a efectos de genesis) |
+| `PQCC_TESTNET` | — | `1`/`true`/`yes` desactiva el DAA y permite genesis dev |
 
 Las variables `PQCC_*` de emision/consenso deben ser identicas en todos
 los nodos; `verify` las recibe como argumentos desde `node.py`. Solo
@@ -348,10 +357,13 @@ cd rust && cargo build --release    # o .\build.bat en Windows
 Los tests cubren: subsidy inicial 100, calendario de halving, tope
 MAX_MONEY, DAA neutral/subida/bajada/clamp x4, roundtrip bits<->target,
 mineria con retarget + validacion, rechazo de `bits` incorrectos con
-PoW valido, genesis con `PQCC_GENESIS_MSG`, grants bloqueados tras
-genesis, divergencia de bloque 0, grants alterados por commitment, y
-**sincronizacion P2P real** entre dos nodos (descarga desde el bloque
-0, verificacion con `pqcc-check`, rechazo de grants distintos).
+PoW valido, genesis con `PQCC_GENESIS_MSG` (modo dev), grants
+bloqueados tras genesis, divergencia de bloque 0, **genesis de mainnet
+fijado** (no se crea en datadir vacio, se rechaza una cadena dev
+cargada y un bloque 0 con hash distinto), grants alterados por
+commitment, y **sincronizacion P2P real** entre dos nodos (descarga
+desde el bloque 0, verificacion con `pqcc-check --dev-genesis`,
+rechazo de grants distintos).
 
 Guia de ejecucion completa (wallet + grants + verify):
 **[PRUEBAS.md](PRUEBAS.md)**.
@@ -373,6 +385,10 @@ Guia de ejecucion completa (wallet + grants + verify):
       1.000.000 PQC x3 anos) y mensaje `PQCC_GENESIS_MSG` — commitment
       `grants:622e20a0...` en el `data` del coinbase, verificado con
       `pqcc-check`. **Inmutable: no regenerar.**
+- [x] Genesis de mainnet **fijado en codigo** (`MAINNET_GENESIS_HASH` +
+      `MAINNET_GENESIS_GRANTS_COMMITMENT` en Python y Rust): en modo
+      mainnet no se crea ni se acepta ningun otro bloque 0; el
+      autodeclarado queda solo para `PQCC_DEV_GENESIS=1`/`PQCC_TESTNET=1`.
 - [ ] Publicar: seed `node --listen` con el datadir de mainnet, el
       `pqcc_grants.json` publico para los peers, y la IP:PUERTO del seed.
 - [ ] Release binaria: `cargo build --release` en `rust/` produce
@@ -386,5 +402,5 @@ Guia de ejecucion completa (wallet + grants + verify):
 - Los grants son UTXOs sinteticos definidos solo en genesis.
 - `chain.bin`/`mempool.bin` se reescriben completos al guardar.
 - PoW en SHA256d (compromiso de hash, no de claves).
-- El genesis es autodeclarado: en una red real el parametro de genesis
-  deberia fijarse por version de software, no por entorno del miner.
+- El genesis de mainnet esta fijado en codigo; el autodeclarado solo
+  existe en modo desarrollo (`PQCC_DEV_GENESIS`/`PQCC_TESTNET`).

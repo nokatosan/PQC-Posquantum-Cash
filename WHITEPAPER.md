@@ -130,17 +130,17 @@ El DAA sigue la regla de Bitcoin con ventana propia:
 - Fuera de ventana, `bits` debe ser idéntico al del bloque anterior.
 - Un bloque con PoW válido pero `bits` incorrectos es rechazado.
 
-### Bloque génesis autodeclarado
+### Bloque génesis fijado en consenso
 
-El bloque 0 no tiene una dificultad prefijada por el protocolo:
-declara sus propios `bits` y los validadores solo exigen canonicalidad
-y PoW válido. La cadena lo compromete criptográficamente a través del
-`prev_hash` del bloque 1 y el DAA propaga desde ese valor. Esto permite
-que el parámetro de trabajo del génesis sea una decisión de despliegue
-(`PQCC_GENESIS_WORK`, solo minería local) y no una constante de
-consenso que deba coincidir en todos los nodos. El `data` del coinbase
-del génesis incluye el **commitment de grants**
-(`grants:<SHA3-256>`), que ancla on-chain las asignaciones premine.
+El bloque 0 de mainnet está **fijado en el código** de ambos
+validadores (`MAINNET_GENESIS_HASH`): ningún nodo puede crear ni
+aceptar un genesis distinto, lo que elimina la divergencia de redes
+paralelas por génesis autodeclarados. El `data` del coinbase incluye
+el **commitment de grants** (`grants:<SHA3-256>`), que ancla on-chain
+las asignaciones premine. Un modo explícito de desarrollo
+(`PQCC_DEV_GENESIS`/`PQCC_TESTNET`, flag `--dev-genesis` en Rust)
+conserva el comportamiento anterior de génesis autodeclarado para
+pruebas y cadenas experimentales.
 
 ### Emisión
 

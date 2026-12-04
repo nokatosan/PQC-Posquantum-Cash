@@ -32,6 +32,7 @@ from .chain import (
     RETARGET_INTERVAL,
     TARGET_BLOCK_TIME,
     TESTNET,
+    DEV_GENESIS,
     add_grant_pregenesis,
     build_tx,
     sign_tx,
@@ -145,6 +146,11 @@ def cmd_grant(args):
         print("error: la cadena ya existe (genesis minado). Los grants "
               "solo pueden definirse antes del genesis en un datadir nuevo.",
               file=sys.stderr)
+        sys.exit(1)
+    if not DEV_GENESIS:
+        print("error: en mainnet el genesis (y sus grants) esta fijado en "
+              "codigo; los grants solo aplican a cadenas de desarrollo "
+              "(PQCC_DEV_GENESIS=1 o PQCC_TESTNET=1).", file=sys.stderr)
         sys.exit(1)
     try:
         g = add_grant_pregenesis(args.datadir, args.to, args.amount,
@@ -262,6 +268,8 @@ def cmd_verify(args):
     ]
     if TESTNET:
         cmd.append("--testnet")
+    if DEV_GENESIS:
+        cmd.append("--dev-genesis")
     proc = subprocess.run(cmd, capture_output=True, text=True)
     print(proc.stdout, end="")
     if proc.returncode != 0:
@@ -341,7 +349,11 @@ def main():
     sp.set_defaults(fn=cmd_node)
 
     args = p.parse_args()
-    args.fn(args)
+    try:
+        args.fn(args)
+    except ValueError as e:
+        print(f"error: {e}", file=sys.stderr)
+        sys.exit(1)
 
 
 if __name__ == "__main__":

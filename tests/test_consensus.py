@@ -19,6 +19,9 @@ os.environ["PQCC_GENESIS_WORK"] = "4"
 os.environ["PQCC_RETARGET"] = "4"
 os.environ["PQCC_MATURITY"] = "2"
 os.environ.pop("PQCC_TESTNET", None)  # DAA activo en estos tests
+# genesis autodeclarado permitido (cadena dev); el mainnet fijado se
+# prueba aparte parcheando pqcc.chain.DEV_GENESIS
+os.environ["PQCC_DEV_GENESIS"] = "1"
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -28,6 +31,7 @@ from pqcc.chain import (  # noqa: E402
     GENESIS_BITS,
     HALVING_INTERVAL,
     INITIAL_SUBSIDY,
+    MAINNET_GENESIS_HASH,
     RETARGET_INTERVAL,
     TARGET_TIMESPAN,
     add_grant_pregenesis,
@@ -186,6 +190,57 @@ class TestGenesisMessage(unittest.TestCase):
         alt["nonce"] = alt["nonce"] + 1
         with self.assertRaises(ValueError):
             bc.accept_block(alt)
+
+
+class TestMainnetGenesis(unittest.TestCase):
+    """En mainnet (DEV_GENESIS=False) el bloque 0 esta fijado en codigo:
+    no se puede crear un genesis propio ni aceptar uno distinto."""
+
+    def _mainnet(self):
+        import pqcc.chain as chain_mod
+        old = chain_mod.DEV_GENESIS
+        chain_mod.DEV_GENESIS = False
+        self.addCleanup(setattr, chain_mod, "DEV_GENESIS", old)
+        return chain_mod
+
+    def test_mainnet_no_crea_genesis(self):
+        self._mainnet()
+        d = tempfile.mkdtemp(prefix="pqcc_mn_")
+        with self.assertRaises(ValueError) as ctx:
+            Blockchain(d)
+        self.assertIn("fijado en codigo", str(ctx.exception))
+
+    def test_mainnet_rechaza_cadena_dev_cargada(self):
+        # cadena dev existente (genesis autodeclarado)
+        d = tempfile.mkdtemp(prefix="pqcc_mn_load_")
+        Blockchain(d)  # DEV_GENESIS=1 -> crea genesis propio
+        self._mainnet()
+        with self.assertRaises(ValueError) as ctx:
+            Blockchain(d)
+        self.assertIn("MAINNET_GENESIS_HASH", str(ctx.exception))
+
+    def test_mainnet_rechaza_bloque0_distinto(self):
+        chain_mod = self._mainnet()
+        # peer vacio en modo mainnet (no crea genesis)
+        d = tempfile.mkdtemp(prefix="pqcc_mn_peer_")
+        bc = Blockchain(d, create_genesis=False)
+        self.assertEqual(bc.chain, [])
+        # genesis dev (nonce alterado => hash distinto al oficial)
+        dev = tempfile.mkdtemp(prefix="pqcc_mn_dev_")
+        chain_mod.DEV_GENESIS = True
+        bcd = Blockchain(dev)
+        chain_mod.DEV_GENESIS = False
+        with self.assertRaises(ValueError) as ctx:
+            bc.accept_block(bcd.chain[0])
+        self.assertIn("MAINNET_GENESIS_HASH", str(ctx.exception))
+        self.assertEqual(bc.chain, [])
+
+    def test_dev_genesis_sigue_autodeclarado(self):
+        # con DEV_GENESIS=1 (estado del modulo en tests) el genesis es propio
+        d = tempfile.mkdtemp(prefix="pqcc_dev_")
+        bc = Blockchain(d)
+        self.assertEqual(len(bc.chain), 1)
+        self.assertNotEqual(codec.block_hash(bc.chain[0]), MAINNET_GENESIS_HASH)
 
 
 class TestGrants(unittest.TestCase):

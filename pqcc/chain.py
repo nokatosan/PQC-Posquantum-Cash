@@ -58,10 +58,24 @@ GENESIS_WORK = _env_int("PQCC_GENESIS_WORK", 20)
 # Modo test EXPLICITO: desactiva el DAA (la dificultad queda fija en la
 # del genesis). Nunca se activa por defecto ni de forma silenciosa.
 TESTNET = os.environ.get("PQCC_TESTNET", "").lower() in ("1", "true", "yes")
+# Genesis oficial de mainnet: FIJADO en consenso. En modo mainnet el
+# bloque 0 debe ser exactamente este; cualquier otro se rechaza.
+MAINNET_GENESIS_HASH = (
+    "00000b53c8efe6bfd37ad5874cd7e5b58b068c87d87292e85a7715094f1a4dd2"
+)
+MAINNET_GENESIS_GRANTS_COMMITMENT = (
+    "622e20a07efb49113ede6d8b05a8caec928a62c5a200f4e2aeba4662d8aec864"
+)
+# Camino explicito para cadenas de desarrollo/test: con TESTNET o
+# PQCC_DEV_GENESIS=1 el genesis vuelve a ser autodeclarado (minable
+# localmente y aceptado por red entre nodos dev).
+DEV_GENESIS = TESTNET or os.environ.get(
+    "PQCC_DEV_GENESIS", ""
+).lower() in ("1", "true", "yes")
 # Mensaje opcional dentro del data del coinbase del genesis (marca de
 # tiempo historica verificable on-chain). Solo afecta al genesis que se
-# MINA localmente; los validadores no lo exigen (el genesis es
-# autodeclarado). Se sanea: sin ';' ni saltos de linea, max 120 chars.
+# MINA localmente en modo desarrollo; en mainnet el genesis esta fijado.
+# Se sanea: sin ';' ni saltos de linea, max 120 chars.
 GENESIS_MSG = "".join(
     c for c in os.environ.get("PQCC_GENESIS_MSG", "")
     if c not in ";\r\n"
@@ -179,8 +193,9 @@ class Blockchain:
         self._spent_inputs = set()  # outpoints gastados (para no revivir grants)
         self._load()
         # create_genesis=False: nodo que sincroniza desde la red — el
-        # bloque 0 llega por P2P (el genesis es autodeclarado, cada nodo
-        # que minara el suyo produciria un block_hash distinto).
+        # bloque 0 llega por P2P. En modo desarrollo tambien puede
+        # crearse un genesis local (los genesis autodeclarados de dos
+        # nodos dev serian distintos entre si, no contra mainnet).
         if not self.chain and create_genesis:
             self._create_genesis()
 
@@ -200,6 +215,7 @@ class Blockchain:
                 tx, _ = codec.parse_tx(payload)
                 self.mempool.append(tx)
         self._check_grants_commitment()
+        self._check_mainnet_genesis()
 
     def _apply_grants(self):
         for g in self.grants:
@@ -246,6 +262,19 @@ class Blockchain:
                 "pqcc_grants.json fue alterado o no existe"
             )
 
+    def _check_mainnet_genesis(self):
+        """En mainnet el bloque 0 debe ser el oficial fijado en codigo;
+        en modo desarrollo (PQCC_TESTNET/PQCC_DEV_GENESIS) cualquier
+        genesis autodeclarado es valido."""
+        if DEV_GENESIS or not self.chain:
+            return
+        if codec.block_hash(self.chain[0]) != MAINNET_GENESIS_HASH:
+            raise ValueError(
+                "genesis no oficial: block_hash != MAINNET_GENESIS_HASH "
+                "(usa PQCC_DEV_GENESIS=1 o PQCC_TESTNET=1 para una "
+                "cadena de desarrollo)"
+            )
+
     def _save(self):
         # chain.bin y mempool.bin son append-only: en el MVP se reescriben
         # completos (los bloques ya minados no cambian; un append real es
@@ -280,6 +309,14 @@ class Blockchain:
     # ---------- genesis ----------
 
     def _create_genesis(self):
+        if not DEV_GENESIS:
+            raise ValueError(
+                "mainnet: el bloque genesis esta fijado en codigo "
+                f"({MAINNET_GENESIS_HASH}). Este datadir esta vacio: "
+                "sincroniza desde un seed (`sync --connect` / "
+                "`node --connect`) o usa PQCC_DEV_GENESIS=1 / "
+                "PQCC_TESTNET=1 para una cadena de desarrollo."
+            )
         burn_addr = "pq" + hashlib.sha3_256(b"pqcc-genesis").hexdigest()
         # El commitment de grants queda dentro del txid del coinbase ->
         # cubierto por merkle_root y block_hash: es consenso, no config.
@@ -426,6 +463,24 @@ class Blockchain:
         if codec.merkle_root([codec.tx_id(t) for t in txs]).hex() != block["merkle_root"]:
             raise ValueError("merkle root incorrecto")
         if block["index"] == 0:
+            # genesis: en mainnet debe ser EXACTAMENTE el bloque 0
+            # oficial fijado en codigo; en modo desarrollo basta con
+            # bits canonicos + PoW + commitment de grants.
+            if not DEV_GENESIS:
+                if codec.block_hash(block) != MAINNET_GENESIS_HASH:
+                    raise ValueError(
+                        "genesis rechazado: block_hash != "
+                        "MAINNET_GENESIS_HASH"
+                    )
+                fields = txs[0].get("data", "").split(";")
+                if (
+                    f"grants:{MAINNET_GENESIS_GRANTS_COMMITMENT}"
+                    not in fields
+                ):
+                    raise ValueError(
+                        "genesis rechazado: grants commitment != "
+                        "MAINNET_GENESIS_GRANTS_COMMITMENT"
+                    )
             # el genesis recibido por red debe comprometer los grants
             # locales: grants:<sha3-256> en el data del coinbase.
             fields = txs[0].get("data", "").split(";")

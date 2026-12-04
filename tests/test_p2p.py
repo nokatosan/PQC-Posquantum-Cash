@@ -23,6 +23,7 @@ from pathlib import Path
 os.environ.setdefault("PQCC_GENESIS_WORK", "4")
 os.environ.setdefault("PQCC_MATURITY", "2")
 os.environ.pop("PQCC_TESTNET", None)
+os.environ["PQCC_DEV_GENESIS"] = "1"  # genesis autodeclarado (dev)
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -128,7 +129,8 @@ class TestP2PSync(unittest.TestCase):
              "--retarget", str(RETARGET_INTERVAL),
              "--block-time", str(TARGET_BLOCK_TIME),
              "--genesis-work", str(GENESIS_WORK),
-             "--algo", "mldsa65"],
+             "--algo", "mldsa65",
+             "--dev-genesis"],
             capture_output=True, text=True, timeout=120,
         )
         self.assertEqual(proc.returncode, 0, proc.stderr + proc.stdout)

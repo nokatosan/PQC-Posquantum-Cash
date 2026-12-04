@@ -32,6 +32,14 @@ construct_uint! { struct U512(8); }
 
 // ---------- parametros (deben coincidir con pqcc/chain.py) ----------
 
+// Genesis oficial de mainnet, fijado en consenso (identico a
+// MAINNET_GENESIS_HASH en pqcc/chain.py).
+const MAINNET_GENESIS_HASH: [u8; 32] = [
+    0x00, 0x00, 0x0b, 0x53, 0xc8, 0xef, 0xe6, 0xbf, 0xd3, 0x7a, 0xd5, 0x87,
+    0x4c, 0xd7, 0xe5, 0xb5, 0x8b, 0x06, 0x8c, 0x87, 0xd8, 0x72, 0x92, 0xe8,
+    0x5a, 0x77, 0x15, 0x09, 0x4f, 0x1a, 0x4d, 0xd2,
+];
+
 struct Params {
     subsidy: u64,
     halving_interval: u64,
@@ -42,6 +50,7 @@ struct Params {
     block_time: u64,
     genesis_work: u32,
     testnet: bool,         // PQCC_TESTNET: desactiva DAA (solo explicito)
+    dev_genesis: bool,     // genesis autodeclarado (dev/test), no mainnet
 }
 
 // ---------- primitivas ----------
@@ -398,11 +407,17 @@ fn main() {
         block_time: 600,
         genesis_work: 20,
         testnet: false,
+        dev_genesis: false,
     };
     let mut i = 3;
     while i < args.len() {
         if args[i] == "--testnet" {
             p.testnet = true;
+            i += 1;
+            continue;
+        }
+        if args[i] == "--dev-genesis" {
+            p.dev_genesis = true;
             i += 1;
             continue;
         }
@@ -556,6 +571,17 @@ fn main() {
         if n == 0 {
             if block.prev_hash != [0u8; 32] {
                 eprintln!("genesis: prev_hash no es cero");
+                exit(1);
+            }
+            // mainnet: el bloque 0 debe ser EXACTAMENTE el oficial
+            // fijado en codigo; en dev/test se acepta autodeclarado.
+            if !p.dev_genesis && !p.testnet
+                && sha256d(&block.header) != MAINNET_GENESIS_HASH
+            {
+                eprintln!(
+                    "genesis: block_hash != MAINNET_GENESIS_HASH \
+                     (usa --dev-genesis o --testnet para cadenas dev)"
+                );
                 exit(1);
             }
         } else if block.prev_hash != prev_hash {
