@@ -1,0 +1,26 @@
+# === PQC poscuantia cash (pqcc) ===
+# Nunca subir claves privadas, wallets ni estado de nodos/cadenas.
+
+# wallets, grants, dumps: TODO *.json es dato local o contiene secretos
+# (wallet.json guarda secret_key ML-DSA; los nombres son arbitrarios)
+*.json
+
+# datos de cadena / mempool (binario de consenso)
+pqcc_chain.bin
+pqcc_mempool.bin
+pqcc_grants.bin
+
+# carpetas de datos de nodo habituales
+data/
+data*/
+demo/
+demo*/
+node*/
+
+# === toolchains / build ===
+rust/target/
+__pycache__/
+*.pyc
+*.pyo
+.venv/
+venv/
