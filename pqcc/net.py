@@ -32,7 +32,7 @@ import threading
 import time
 
 from . import codec
-from .chain import is_coinbase
+from .chain import Blockchain, is_coinbase
 
 VER = 0x01
 GETBLOCKS = 0x02
@@ -292,11 +292,26 @@ class NetNode:
 
     # ---------- bucle principal ----------
 
+    def _reload(self):
+        """Recarga la cadena desde disco: si otro proceso mino bloques
+        (`mine`), el seed debe servir la punta nueva. Si el datadir sigue
+        vacio (nodo aun sin sincronizar) NO se crea genesis local."""
+        had_chain = bool(self.bc.chain)
+        try:
+            self.bc = Blockchain(
+                str(self.bc.datadir), create_genesis=had_chain
+            )
+        except Exception as e:
+            # p.ej. grants.json alterado o chain.bin a medio escribir:
+            # se conserva el estado en memoria y se reintenta luego
+            print(f"[net] reload fallo (se conserva estado): {e}")
+
     def serve(self, sync_interval: float = 30.0):
-        """Bucle del daemon: sincroniza con los seeds periodicamente."""
+        """Bucle del daemon: recarga la cadena, sincroniza con seeds."""
         print(f"[net] nodo escuchando; seeds={self.seeds}")
         try:
             while not self._stop.is_set():
+                self._reload()
                 self.sync_all()
                 self._stop.wait(sync_interval)
         except KeyboardInterrupt:

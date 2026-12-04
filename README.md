@@ -157,6 +157,10 @@ payload`):
 - **Sin autenticacion ni cifrado** (MVP): la seguridad la da el
   consenso — datos invalidos se rechazan, un peer malicioso solo
   desperdicia ancho de banda.
+- **Reload periodico**: el daemon `node` recarga `pqcc_chain.bin`
+  desde disco en cada ciclo de sincronizacion, asi que bloques minados
+  con `mine` en otro proceso se sirven a los peers en el siguiente
+  `--sync-interval` (modelo pull; no hay push de nuevos tips).
 - No hay reorgs: `accept_block` rechaza bloques en alturas ya
   conocidas con hash distinto.
 
