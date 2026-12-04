@@ -35,13 +35,29 @@ def _env_int(name: str, default: int) -> int:
     return int(os.environ.get(name, default))
 
 MAX_MONEY = _env_int("PQCC_MAX_MONEY", 31_000_000)
-INITIAL_SUBSIDY = _env_int("PQCC_SUBSIDY", 150)
-# 105.120 bloques ~ 2 años a 10 min/bloque (intervalo de halving)
-HALVING_INTERVAL = _env_int("PQCC_HALVING_INTERVAL", 105_120)
+INITIAL_SUBSIDY = _env_int("PQCC_SUBSIDY", 100)
+# 157.680 bloques = 3 anos a 600 s/bloque (3*365*24*3600/600)
+HALVING_INTERVAL = _env_int("PQCC_HALVING_INTERVAL", 157_680)
 COINBASE_MATURITY = _env_int("PQCC_MATURITY", 100)
 # Duracion del bloqueo de grants por defecto: 2 años
 LOCK_SECONDS = _env_int("PQCC_LOCK_SECONDS", 2 * 365 * 24 * 3600)
-DEFAULT_DIFFICULTY_BITS = _env_int("PQCC_DIFFICULTY", 20)
+
+# ---------- PoW / DAA ----------
+# Tiempo objetivo por bloque: 600 s (10 min), igual que Bitcoin.
+TARGET_BLOCK_TIME = _env_int("PQCC_BLOCK_TIME", 600)
+# El DAA re-ajusta la dificultad cada RETARGET_INTERVAL bloques.
+# Con 144 bloques * 600 s = 86.400 s = 1 dia por ventana.
+RETARGET_INTERVAL = _env_int("PQCC_RETARGET", 144)
+TARGET_TIMESPAN = RETARGET_INTERVAL * TARGET_BLOCK_TIME
+# Trabajo esperado del genesis (~2^GENESIS_WORK hashes por nonce).
+GENESIS_WORK = _env_int("PQCC_GENESIS_WORK", 20)
+# Modo test EXPLICITO: desactiva el DAA (la dificultad queda fija en la
+# del genesis). Nunca se activa por defecto ni de forma silenciosa.
+TESTNET = os.environ.get("PQCC_TESTNET", "").lower() in ("1", "true", "yes")
+
+U256_MAX = (1 << 256) - 1
+GENESIS_TARGET = U256_MAX >> GENESIS_WORK
+GENESIS_BITS = codec.bits_from_target(GENESIS_TARGET)
 
 GENESIS_PREV = "00" * 32
 NULL_PREVOUT = 0xFFFFFFFF
@@ -261,7 +277,7 @@ class Blockchain:
             "timestamp": int(time.time()),
             "prev_hash": GENESIS_PREV,
             "nonce": 0,
-            "difficulty_bits": DEFAULT_DIFFICULTY_BITS,
+            "bits": GENESIS_BITS,
             "transactions": [cb],
         }
         block["merkle_root"] = codec.merkle_root(
@@ -272,16 +288,49 @@ class Blockchain:
         self._apply_block(block)
         self._save()
 
-    # ---------- PoW ----------
+    # ---------- PoW / DAA ----------
 
     @staticmethod
     def _mine_nonce(block: dict) -> int:
         nonce = block.get("nonce", 0)
         while True:
             block["nonce"] = nonce
-            if codec.has_pow(block):
+            if codec.pow_ok(block):
                 return nonce
             nonce += 1
+
+    @staticmethod
+    def daa_bits(prev_bits: int, t_old: int, t_new: int) -> int:
+        """Retarget estilo Bitcoin: nuevo_target = old_target *
+        timespan_clamped / TARGET_TIMESPAN, con timespan acotado a
+        [target/4, target*4] (factor de dificultad maximo x4 por ventana).
+        """
+        old_target = codec.target_from_bits(prev_bits)
+        actual = t_new - t_old
+        lo, hi = TARGET_TIMESPAN // 4, TARGET_TIMESPAN * 4
+        actual = max(lo, min(hi, actual))
+        new_target = old_target * actual // TARGET_TIMESPAN
+        new_target = min(new_target, U256_MAX)
+        return codec.bits_from_target(new_target)
+
+    def required_bits(self, height: int) -> int:
+        """Bits exigidos por consenso para el bloque en `height`.
+
+        - height 0 (genesis): GENESIS_BITS.
+        - height % RETARGET_INTERVAL == 0: retarget DAA usando los
+          timestamps del primer bloque de la ventana anterior
+          (height-INTERVAL) y del ultimo bloque (height-1).
+        - resto: mismos bits que el bloque anterior.
+        - TESTNET (PQCC_TESTNET=1, explicito): DAA desactivado, bits
+          constantes = los del bloque anterior.
+        """
+        if height == 0:
+            return GENESIS_BITS
+        prev = self.chain[height - 1]
+        if TESTNET or height % RETARGET_INTERVAL != 0:
+            return prev["bits"]
+        t_old = self.chain[height - RETARGET_INTERVAL]["timestamp"]
+        return self.daa_bits(prev["bits"], t_old, prev["timestamp"])
 
     # ---------- validacion ----------
 
@@ -332,7 +381,13 @@ class Blockchain:
             raise ValueError("indice de bloque incorrecto")
         if block["prev_hash"] != codec.block_hash(self.chain[-1]):
             raise ValueError("prev_hash incorrecto")
-        if not codec.has_pow(block):
+        expected_bits = self.required_bits(block["index"])
+        if block["bits"] != expected_bits:
+            raise ValueError(
+                f"dificultad invalida: bits={block['bits']} "
+                f"requerido={expected_bits}"
+            )
+        if not codec.pow_ok(block):
             raise ValueError("proof-of-work insuficiente")
         txs = block["transactions"]
         if not txs or not is_coinbase(txs[0]):
@@ -395,7 +450,6 @@ class Blockchain:
     # ---------- mining / mempool ----------
 
     def mine(self, reward_address: str,
-             difficulty_bits: int = DEFAULT_DIFFICULTY_BITS,
              max_txs: int = 100) -> dict:
         height = len(self.chain)
         txs = []
@@ -441,7 +495,7 @@ class Blockchain:
             "timestamp": int(time.time()),
             "prev_hash": codec.block_hash(self.chain[-1]),
             "nonce": 0,
-            "difficulty_bits": difficulty_bits,
+            "bits": self.required_bits(height),
             "transactions": block_txs,
         }
         block["merkle_root"] = codec.merkle_root(
@@ -524,7 +578,11 @@ class Blockchain:
             "utxos": len(self.utxo),
             "mempool": len(self.mempool),
             "algo": ALGO_NAME,
-            "difficulty_bits": self.chain[-1]["difficulty_bits"],
+            "bits": self.chain[-1]["bits"],
+            "target_block_time": TARGET_BLOCK_TIME,
+            "retarget_interval": RETARGET_INTERVAL,
+            "target_timespan": TARGET_TIMESPAN,
+            "testnet": TESTNET,
             "supply": self.supply(),
             "max_money": MAX_MONEY,
             "subsidy_now": self.subsidy_for_height(len(self.chain)),

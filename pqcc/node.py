@@ -24,10 +24,14 @@ from . import codec
 from .chain import (
     Blockchain,
     COINBASE_MATURITY,
+    GENESIS_WORK,
     HALVING_INTERVAL,
     INITIAL_SUBSIDY,
     LOCK_SECONDS,
     MAX_MONEY,
+    RETARGET_INTERVAL,
+    TARGET_BLOCK_TIME,
+    TESTNET,
     add_grant_pregenesis,
     build_tx,
     sign_tx,
@@ -120,7 +124,6 @@ def cmd_mine(args):
     for _ in range(args.blocks):
         block = bc.mine(
             reward_addr,
-            difficulty_bits=args.difficulty,
             max_txs=args.max_txs,
         )
         n_sig = sum(
@@ -131,7 +134,7 @@ def cmd_mine(args):
         print(
             f"bloque {block['index']:>5}  nonce={block['nonce']:>10}  "
             f"txs={len(block['transactions'])}  firmas={n_sig}  "
-            f"reward={reward}  wire={size}B"
+            f"reward={reward}  bits={block['bits']:#x}  wire={size}B"
         )
 
 
@@ -194,15 +197,20 @@ def cmd_verify(args):
     # exportar grants en el formato canonico binario (80B/grant)
     grants_path = Path(args.datadir) / "pqcc_grants.bin"
     grants_path.write_bytes(codec.encode_grants(bc.grants))
-    proc = subprocess.run(
-        [rust_bin, str(bc.chain_file), str(grants_path),
-         "--subsidy", str(INITIAL_SUBSIDY),
-         "--halving", str(HALVING_INTERVAL),
-         "--max-money", str(MAX_MONEY),
-         "--maturity", str(COINBASE_MATURITY),
-         "--algo", ALGO_NAME.replace("ml_dsa_", "mldsa")],
-        capture_output=True, text=True,
-    )
+    cmd = [
+        rust_bin, str(bc.chain_file), str(grants_path),
+        "--subsidy", str(INITIAL_SUBSIDY),
+        "--halving", str(HALVING_INTERVAL),
+        "--max-money", str(MAX_MONEY),
+        "--maturity", str(COINBASE_MATURITY),
+        "--retarget", str(RETARGET_INTERVAL),
+        "--block-time", str(TARGET_BLOCK_TIME),
+        "--genesis-work", str(GENESIS_WORK),
+        "--algo", ALGO_NAME.replace("ml_dsa_", "mldsa"),
+    ]
+    if TESTNET:
+        cmd.append("--testnet")
+    proc = subprocess.run(cmd, capture_output=True, text=True)
     print(proc.stdout, end="")
     if proc.returncode != 0:
         print(proc.stderr, file=sys.stderr)
@@ -244,7 +252,6 @@ def main():
     wallet_arg(sp)
     sp.add_argument("--blocks", type=int, default=1)
     sp.add_argument("--reward", default=None, help="address de recompensa")
-    sp.add_argument("--difficulty", type=int, default=20, help="bits de PoW")
     sp.add_argument("--max-txs", type=int, default=100)
     sp.set_defaults(fn=cmd_mine)
 

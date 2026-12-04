@@ -25,8 +25,12 @@ Formato (todo little/big-endian fijo, sin ambiguedad):
 
   BLOCK =
     header: index u32 | timestamp u64 | prev_hash[32] | merkle_root[32]
-            | nonce u64 | difficulty u8        (85 bytes)
+            | nonce u64 | bits u32                      (88 bytes)
     tx_count varint | tx * TX
+
+  `bits` es el "compact" estilo Bitcoin (nBits):
+    target = mantissa * 256^(size-3)   (size = bits >> 24)
+  PoW valido sii  SHA256d(header) interpretado BE <= target.
 
   block_hash = SHA256d(header)
 
@@ -170,7 +174,7 @@ def serialize_header(block: dict) -> bytes:
         + bytes.fromhex(block["prev_hash"])
         + bytes.fromhex(block["merkle_root"])
         + struct.pack(">Q", block["nonce"])
-        + bytes([block["difficulty_bits"]])
+        + struct.pack(">I", block["bits"])
     )
 
 
@@ -189,8 +193,8 @@ def parse_block(buf: bytes, pos: int = 0):
     prev_hash = buf[pos + 12:pos + 44].hex()
     merkle_root = buf[pos + 44:pos + 76].hex()
     nonce = struct.unpack_from(">Q", buf, pos + 76)[0]
-    difficulty = buf[pos + 84]
-    pos += 85
+    bits = struct.unpack_from(">I", buf, pos + 84)[0]
+    pos += 88
     tx_count, pos = decode_varint(buf, pos)
     txs = []
     for _ in range(tx_count):
@@ -202,7 +206,7 @@ def parse_block(buf: bytes, pos: int = 0):
         "prev_hash": prev_hash,
         "merkle_root": merkle_root,
         "nonce": nonce,
-        "difficulty_bits": difficulty,
+        "bits": bits,
         "transactions": txs,
     }
     return block, pos
@@ -212,10 +216,42 @@ def block_hash(block: dict) -> str:
     return sha256d(serialize_header(block)).hex()
 
 
-def has_pow(block: dict) -> bool:
-    bits = block["difficulty_bits"]
-    value = int(block_hash(block), 16)
-    return value >> (256 - bits) == 0
+# ---------- PoW por target (estilo Bitcoin nBits) ----------
+
+U256_MAX = (1 << 256) - 1
+
+
+def target_from_bits(bits: int) -> int:
+    """`bits` compacto -> target entero (0..2^256-1). Size>34 -> 0."""
+    size = bits >> 24
+    word = bits & 0x007FFFFF
+    if size <= 3:
+        return word >> (8 * (3 - size))
+    if size > 34:
+        return 0
+    return word << (8 * (size - 3))
+
+
+def bits_from_target(target: int) -> int:
+    """Target entero -> `bits` compacto. Misma regla que Rust."""
+    if target <= 0:
+        return 0
+    target = min(target, U256_MAX)
+    size = (target.bit_length() + 7) // 8
+    if size <= 3:
+        word = target << (8 * (3 - size))
+    else:
+        word = target >> (8 * (size - 3))
+        if word & 0x00800000:
+            word >>= 8
+            size += 1
+    return (size << 24) | (word & 0x007FFFFF)
+
+
+def pow_ok(block: dict) -> bool:
+    """PoW valido sii hash(header) <= target_from_bits(block['bits'])."""
+    h = int(block_hash(block), 16)
+    return h <= target_from_bits(block["bits"])
 
 
 # ---------- grants (allocations ancladas al genesis) ----------

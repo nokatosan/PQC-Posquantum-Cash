@@ -1,8 +1,9 @@
 # PRUEBAS — PQC poscuantia cash (pqcc)
 
 Guía paso a paso. Modelo de emisión: **liberación por minería +
-halving**, tope **31.000.000**, grants premine **anclados al genesis**
-por commitment SHA3-256.
+halving cada 3 años**, subsidy inicial **100**, tope **31.000.000**,
+**DAA de dificultad** cada 144 bloques (target compacto estilo nBits),
+grants premine **anclados al genesis** por commitment SHA3-256.
 
 ## 0. Requisitos
 
@@ -15,7 +16,14 @@ cd rust; .\build.bat                 # cargo build --release con vcvars
 ```
 
 El binario queda en `rust/target/release/pqcc-check(.exe)`; `verify`
-lo encuentra solo.
+lo encuentra solo y recibe los parámetros de consenso automáticamente
+(subsidy, halving, retarget, genesis-work, testnet).
+
+> **Dificultad**: ya no hay flag `--difficulty`. El genesis fija el
+> trabajo con `PQCC_GENESIS_WORK` (default 20 ≈ 2²⁰ hashes/bloque, y el
+> DAA lo ajusta después). Para demos rápidas usa
+> `$env:PQCC_GENESIS_WORK=10` (o menor). `$env:PQCC_TESTNET=1`
+> desactiva el DAA y mantiene `bits` fijo.
 
 ## 1. Arranque inicial: wallet + grants (PowerShell)
 
@@ -35,7 +43,9 @@ python -m pqcc --datadir pqccdata grant --to $ADDR --amount 10000 --lock-seconds
 python -m pqcc --datadir pqccdata grant --to $ADDR --amount 1000000 --lock-seconds 126144000
 
 # 5) primer bloque -> crea el genesis y ANCLA el commitment de grants
-python -m pqcc --datadir pqccdata mine --blocks 1 --wallet pqccdata\wallet.json --difficulty 18
+$env:PQCC_GENESIS_WORK=14        # ~16k hashes, segundos por bloque
+python -m pqcc --datadir pqccdata mine --blocks 1 --wallet pqccdata\wallet.json
+Remove-Item Env:PQCC_GENESIS_WORK
 
 # 6) verificar saldo, estado y cadena completa
 python -m pqcc --datadir pqccdata balance --wallet pqccdata\wallet.json
@@ -44,7 +54,8 @@ python -m pqcc --datadir pqccdata verify
 ```
 
 `balance` mostrará `disponible: 0   bloqueado: 1010000` (los grants)
-más lo que minés. `info` muestra `grants_commitment` y `supply`.
+más lo que minés. `info` muestra `grants_commitment`, `bits`,
+`retarget_interval`, `testnet` y `supply`.
 
 > Alternativa: si `$ADDR` ya la tienes en `pqccdata\wallet.json`,
 > PowerShell puede leerla:
@@ -57,62 +68,90 @@ más lo que minés. `info` muestra `grants_commitment` y `supply`.
 python -m pqcc --datadir pqccdata send --wallet pqccdata\wallet.json --to $ADDR --amount 100
 
 # para la demo, define grants con lock corto en un datadir aparte:
+$env:PQCC_GENESIS_WORK=10; $env:PQCC_TESTNET=1; $env:PQCC_MATURITY=2
 python -m pqcc --datadir demo keygen --wallet demo\w.json
 $D = (Get-Content demo\w.json | ConvertFrom-Json).address
 python -m pqcc --datadir demo grant --to $D --amount 5000 --lock-seconds 5
-python -m pqcc --datadir demo mine --blocks 1 --wallet demo\w.json --difficulty 10
+python -m pqcc --datadir demo mine --blocks 1 --wallet demo\w.json
 Start-Sleep -Seconds 6
 python -m pqcc --datadir demo send --wallet demo\w.json --to $D --amount 100   # ya funciona
-python -m pqcc --datadir demo mine --blocks 1 --wallet demo\w.json --difficulty 10
-python -m pqcc --datadir demo verify
+python -m pqcc --datadir demo mine --blocks 1 --wallet demo\w.json
+python -m pqcc --datadir demo verify          # pqcc-check --testnet auto
+python -m pqcc --datadir demo info            # bits fijo, testnet: True
 ```
 
-## 3. Probar el halving (sin esperar 105k bloques)
+## 3. Probar el halving (sin esperar 157k bloques)
 
 ```powershell
 $env:PQCC_HALVING_INTERVAL=5    # halving cada 5 bloques
 $env:PQCC_MATURITY=2            # madurez corta para la demo
-$env:PQCC_DIFFICULTY=10
+$env:PQCC_GENESIS_WORK=10; $env:PQCC_TESTNET=1
 
-python -m pqcc --datadir half mine --blocks 12 --wallet pqccdata\wallet.json --difficulty 10
-python -m pqcc --datadir half info    # subsidy_now baja a 75 tras el bloque 5
+python -m pqcc --datadir half mine --blocks 12 --wallet pqccdata\wallet.json
+python -m pqcc --datadir half info    # subsidy_now baja a 50 tras el bloque 5
 ```
 
-Regla: `subsidy(h) = 150 >> (h // HALVING_INTERVAL)`:
-0-4→150, 5-9→75, 10-14→37, 15-19→18, ... El `reward=` de `mine` lo
-muestra por bloque.
+Regla: `subsidy(h) = 100 >> (h // HALVING_INTERVAL)`:
+0-4→100, 5-9→50, 10-14→25, 15-19→12, ... El `reward=` de `mine` lo
+muestra por bloque. En mainnet real: 157.680 bloques × 600 s =
+94.608.000 s ≈ **3 años** por periodo de halving.
 
 ## 4. Probar el tope de 31M
 
 ```powershell
 $env:PQCC_MAX_MONEY=1000
 $env:PQCC_MATURITY=100
-$env:PQCC_DIFFICULTY=10
+$env:PQCC_GENESIS_WORK=10; $env:PQCC_TESTNET=1
 
-python -m pqcc --datadir cap mine --blocks 10 --wallet pqccdata\wallet.json --difficulty 10
+python -m pqcc --datadir cap mine --blocks 10 --wallet pqccdata\wallet.json
 python -m pqcc --datadir cap info    # supply se detiene en 1000
 ```
 
-## 5. Probar el anclaje de grants
+## 5. Probar el DAA (sin testnet)
 
 ```powershell
-# 5a) borrar/alterar pqccdata\pqcc_grants.json -> la cadena se RECHAZA
+# DAA activo (sin PQCC_TESTNET), retarget cada 4 bloques para la demo:
+$env:PQCC_GENESIS_WORK=6; $env:PQCC_RETARGET=4; $env:PQCC_BLOCK_TIME=600; $env:PQCC_MATURITY=2
+
+python -m pqcc --datadir daa mine --blocks 12 --wallet pqccdata\wallet.json
+python -m pqcc --datadir daa info    # bits cambia en alturas 4, 8, 12...
+python -m pqcc --datadir daa verify  # Rust aplica el mismo retarget
+```
+
+Regla de consenso (idéntica en Python y Rust): en alturas múltiplo de
+`RETARGET_INTERVAL`, `new_target = old_target * clamp(actual, span/4,
+span*4) / span` con `span = INTERVAL * BLOCK_TIME` (=86.400 s con los
+defaults: 144 bloques × 600 s = 1 día). Máximo cambio: **×4** por
+ventana. En `mine` verás `bits=` distinto tras cada retarget; `verify`
+recalcula y exige los mismos bits — un bloque con PoW válido pero bits
+incorrectos es rechazado.
+
+Rechazo de dificultad inválida también cubierto por tests:
+
+```powershell
+python -m unittest tests.test_consensus -v
+```
+
+## 6. Probar el anclaje de grants
+
+```powershell
+# 6a) borrar/alterar pqccdata\pqcc_grants.json -> la cadena se RECHAZA
 #     (Python lanza "commitment de grants no coincide" al cargar)
-# 5b) pqcc-check tambien lo detecta:
+# 6b) pqcc-check tambien lo detecta:
 python -m pqcc --datadir pqccdata verify   # "commitment de grants no coincide"
 ```
 
-## 6. Flujo normal de uso
+## 7. Flujo normal de uso
 
 ```powershell
 python -m pqcc --datadir pqccdata keygen --wallet pqccdata\wallet2.json
 $B = (Get-Content pqccdata\wallet2.json | ConvertFrom-Json).address
 python -m pqcc --datadir pqccdata send --wallet pqccdata\wallet.json --to $B --amount 25 --fee 1
-python -m pqcc --datadir pqccdata mine --blocks 1 --wallet pqccdata\wallet.json --difficulty 18
+python -m pqcc --datadir pqccdata mine --blocks 1 --wallet pqccdata\wallet.json
 python -m pqcc --datadir pqccdata balance --wallet pqccdata\wallet2.json
 ```
 
-## 7. Archivos de datos (`--datadir`)
+## 8. Archivos de datos (`--datadir`)
 
 | Archivo | Contenido |
 |---|---|
@@ -125,12 +164,27 @@ python -m pqcc --datadir pqccdata balance --wallet pqccdata\wallet2.json
 
 Todos ignorados por `.gitignore`.
 
-## 8. Notas
+## 9. Tests automáticos
+
+```powershell
+python -m unittest tests.test_consensus -v
+```
+
+Cubren: subsidy inicial 100, calendario de halving, tope MAX_MONEY,
+DAA neutral/subida/bajada/clamp ×4, roundtrip bits↔target, minería con
+retarget + validación, rechazo de `bits` incorrecto con PoW válido, y
+rechazo de grants alterados por commitment.
+
+## 10. Notas
 
 - **Consenso = binario** (`pqcc/codec.py`). txid, sighash, merkle_root,
-  block_hash y PoW solo sobre bytes fijos.
+  block_hash y PoW solo sobre bytes fijos. Header = 88 B e incluye
+  `bits` u32 (bytes 84..87).
 - **Direcciones**: `pq` + SHA3-256(pubkey) = 32 bytes (256 bits;
   Grover ~2^128, a la par de ML-DSA-65).
 - **Firmas ML-DSA ~5.3 KB por input**. Falcon-512 (~1.5 KB) es mejora
   futura.
 - Sin red P2P, sin reorgs, sin wallets HD.
+- **Ojo**: el formato binario cambió (header con `bits`). Los
+  `pqcc_chain.bin` de versiones anteriores son incompatibles — usa un
+  datadir nuevo.

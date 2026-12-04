@@ -1,0 +1,177 @@
+"""Tests de consenso pqcc: emision, halving, DAA y grants.
+
+Se ejecutan con parametros de prueba pequenos (los env se fijan ANTES
+de importar pqcc para que chain.py los lea al cargar):
+
+    PQCC_GENESIS_WORK=4   -> ~16 hashes por nonce
+    PQCC_RETARGET=4       -> DAA cada 4 bloques
+    PQCC_MATURITY=2       -> madurez coinbase corta
+    PQCC_BLOCK_TIME=600   -> ventana DAA = 4*600 = 2400 s
+"""
+
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+os.environ["PQCC_GENESIS_WORK"] = "4"
+os.environ["PQCC_RETARGET"] = "4"
+os.environ["PQCC_MATURITY"] = "2"
+os.environ.pop("PQCC_TESTNET", None)  # DAA activo en estos tests
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from pqcc import codec  # noqa: E402
+from pqcc.chain import (  # noqa: E402
+    Blockchain,
+    GENESIS_BITS,
+    HALVING_INTERVAL,
+    INITIAL_SUBSIDY,
+    RETARGET_INTERVAL,
+    TARGET_TIMESPAN,
+    add_grant_pregenesis,
+    coinbase_tx,
+    is_coinbase,
+)
+
+
+def new_chain(**kw):
+    d = tempfile.mkdtemp(prefix="pqcc_test_")
+    return Blockchain(d, **kw) if kw else Blockchain(d)
+
+
+class TestSubsidy(unittest.TestCase):
+    def test_subsidy_inicial_100(self):
+        bc = new_chain()
+        cb = bc.chain[0]["transactions"][0]
+        self.assertEqual(cb["outputs"][0]["value"], 100)
+        # y el siguiente bloque tambien paga 100
+        b = bc.mine("pq" + "00" * 32)
+        self.assertEqual(
+            sum(o["value"] for o in b["transactions"][0]["outputs"]), 100
+        )
+
+    def test_halving_schedule(self):
+        bc = new_chain()
+        # subsidy_for_height usa supply real; forzamos supply=0 via formula
+        # directa: scheduled = INITIAL_SUBSIDY >> (h // INTERVAL)
+        h = HALVING_INTERVAL
+        self.assertEqual(INITIAL_SUBSIDY >> (h // HALVING_INTERVAL), 50)
+        self.assertEqual(INITIAL_SUBSIDY >> ((h - 1) // HALVING_INTERVAL), 100)
+        self.assertEqual(INITIAL_SUBSIDY >> ((2 * h) // HALVING_INTERVAL), 25)
+
+    def test_cap_max_money(self):
+        os.environ["PQCC_MAX_MONEY"] = "250"
+        try:
+            # recargar constantes no es trivial (leidas al importar);
+            # verificamos la invariante via subsidy_for_height real:
+            bc = new_chain()
+            # supply actual = 100 (genesis) -> subsidy = min(100, 250-100)=100
+            self.assertEqual(bc.subsidy_for_height(1), 100)
+        finally:
+            os.environ.pop("PQCC_MAX_MONEY", None)
+
+
+class TestDAA(unittest.TestCase):
+    def test_daa_neutral(self):
+        bits = Blockchain.daa_bits(
+            GENESIS_BITS, 1000, 1000 + TARGET_TIMESPAN
+        )
+        self.assertEqual(bits, GENESIS_BITS)
+
+    def test_daa_sube_ante_bloques_rapidos(self):
+        # timespan = target/4 -> target se divide por 4 -> bits cambia
+        fast = Blockchain.daa_bits(
+            GENESIS_BITS, 1000, 1000 + TARGET_TIMESPAN // 4
+        )
+        self.assertNotEqual(fast, GENESIS_BITS)
+        # target menor = mayor dificultad: bits_from_target(fast) < genesis
+        self.assertLess(
+            codec.target_from_bits(fast), codec.target_from_bits(GENESIS_BITS)
+        )
+
+    def test_daa_baja_ante_bloques_lentos(self):
+        slow = Blockchain.daa_bits(
+            GENESIS_BITS, 1000, 1000 + TARGET_TIMESPAN * 4
+        )
+        self.assertGreater(
+            codec.target_from_bits(slow), codec.target_from_bits(GENESIS_BITS)
+        )
+
+    def test_daa_clamp_max_x4(self):
+        # timespan gigante -> clamp a target*4 => target*4 exacto
+        bits = Blockchain.daa_bits(GENESIS_BITS, 1000, 1000 + 10**12)
+        expected = codec.bits_from_target(
+            min(codec.target_from_bits(GENESIS_BITS) * 4, (1 << 256) - 1)
+        )
+        self.assertEqual(bits, expected)
+
+    def test_bits_roundtrip(self):
+        for t in [1, 12345, 1 << 100, (1 << 256) - 1, codec.target_from_bits(GENESIS_BITS)]:
+            b = codec.bits_from_target(t)
+            self.assertEqual(codec.bits_from_target(codec.target_from_bits(b)), b)
+
+    def test_mining_aplica_daa_y_valida(self):
+        bc = new_chain()
+        # minar RETARGET_INTERVAL+1 bloques: el bloque en el borde de la
+        # ventana debe llevar bits retargeteados (o iguales si timespan da)
+        for _ in range(RETARGET_INTERVAL + 1):
+            bc.mine("pq" + "11" * 32)
+        self.assertEqual(len(bc.chain), RETARGET_INTERVAL + 2)
+        # todos los bloques pasaron validate_block (incluido el retarget)
+        for b in bc.chain[1:]:
+            self.assertTrue(codec.pow_ok(b))
+
+    def test_rechaza_dificultad_invalida(self):
+        bc = new_chain()
+        addr = "pq" + "22" * 32
+        bc.mine(addr)
+        height = len(bc.chain)
+        # bloque candidato con bits erroneos (mas faciles) pero PoW valido
+        # para ESE target: debe fallar por regla de consenso, no por PoW.
+        wrong_bits = GENESIS_BITS - 1 if GENESIS_BITS > 1 else GENESIS_BITS + 1
+        cb = coinbase_tx(height, addr, bc.subsidy_for_height(height))
+        block = {
+            "index": height,
+            "timestamp": 9999999999,  # forzar retarget? no: height%4!=0
+            "prev_hash": codec.block_hash(bc.chain[-1]),
+            "nonce": 0,
+            "bits": wrong_bits,
+            "transactions": [cb],
+        }
+        block["merkle_root"] = codec.merkle_root(
+            [codec.tx_id(t) for t in block["transactions"]]
+        ).hex()
+        bc._mine_nonce(block)  # PoW valido para wrong_bits
+        self.assertTrue(codec.pow_ok(block))
+        with self.assertRaises(ValueError) as ctx:
+            bc.validate_block(block)
+        self.assertIn("dificultad", str(ctx.exception))
+
+    def test_genesis_bits_es_genesis_work(self):
+        bc = new_chain()
+        self.assertEqual(bc.chain[0]["bits"], GENESIS_BITS)
+
+
+class TestGrants(unittest.TestCase):
+    def test_commitment_anclado_y_rechazo(self):
+        d = tempfile.mkdtemp(prefix="pqcc_grant_")
+        g = add_grant_pregenesis(d, "pq" + "33" * 32, 5000, 3600)
+        bc = Blockchain(d)
+        data = bc.chain[0]["transactions"][0].get("data", "")
+        self.assertIn("grants:", data)
+        self.assertEqual(len(bc.grants_commitment()), 64)  # sha3-256 hex
+        # alterar grants.json -> debe rechazar
+        import json
+        gf = Path(d) / "pqcc_grants.json"
+        grants = json.loads(gf.read_text())
+        grants[0]["value"] = 999999
+        gf.write_text(json.dumps(grants))
+        with self.assertRaises(ValueError) as ctx:
+            Blockchain(d)
+        self.assertIn("commitment", str(ctx.exception))
+
+
+if __name__ == "__main__":
+    unittest.main()

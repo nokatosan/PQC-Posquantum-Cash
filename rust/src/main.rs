@@ -4,7 +4,7 @@
 //!   - txid   = SHA256d(txbody)
 //!   - sighash= SHA256(txbody)
 //!   - block_hash = SHA256d(header de 85 bytes)
-//!   - PoW    = `difficulty` bits de ceros iniciales en block_hash
+//!   - PoW    = SHA256d(header) <= target_from_bits(bits)  (compact nBits)
 //!   - firmas = ML-DSA-65 (FIPS 204), mensaje = sighash
 //!   - direccion = SHA3-256(pubkey)
 //!
@@ -22,9 +22,13 @@ use ml_dsa::{
 use sha2::{Digest, Sha256};
 use sha3::Sha3_256;
 use std::collections::HashMap;
+use uint::construct_uint;
 use std::fs;
 use std::process::exit;
 use std::time::Instant;
+
+construct_uint! { struct U256(4); }
+construct_uint! { struct U512(8); }
 
 // ---------- parametros (deben coincidir con pqcc/chain.py) ----------
 
@@ -33,7 +37,11 @@ struct Params {
     halving_interval: u64,
     max_money: u64,
     maturity: u64,
-    algo: String, // "mldsa44" | "mldsa65" | "mldsa87"
+    algo: String,          // "mldsa44" | "mldsa65" | "mldsa87"
+    retarget_interval: u64,
+    block_time: u64,
+    genesis_work: u32,
+    testnet: bool,         // PQCC_TESTNET: desactiva DAA (solo explicito)
 }
 
 // ---------- primitivas ----------
@@ -48,21 +56,103 @@ fn sha256(data: &[u8]) -> [u8; 32] {
     Sha256::digest(data).into()
 }
 
-fn has_pow(header: &[u8], bits: u8) -> bool {
-    let h = sha256d(header);
-    let mut remaining = bits as usize;
-    for &byte in &h {
-        if remaining == 0 {
-            return true;
-        }
-        if byte == 0 {
-            remaining = remaining.saturating_sub(8);
-        } else {
-            let lz = byte.leading_zeros() as usize;
-            return lz >= remaining;
-        }
+// ---------- PoW por target (compact nBits, identico a codec.py) ----------
+
+const U256_MAX: U256 = U256([u64::MAX, u64::MAX, u64::MAX, u64::MAX]);
+
+fn target_from_bits(bits: u32) -> U256 {
+    let size = (bits >> 24) as usize;
+    let word = (bits & 0x007F_FFFF) as u64;
+    if size <= 3 {
+        return U256::from(word) >> (8 * (3 - size));
     }
-    remaining == 0
+    if size > 34 {
+        return U256::zero();
+    }
+    U256::from(word) << (8 * (size - 3))
+}
+
+fn bits_from_target(target: U256) -> u32 {
+    if target.is_zero() {
+        return 0;
+    }
+    let target = if target > U256_MAX { U256_MAX } else { target };
+    let mut be = [0u8; 32];
+    target.to_big_endian(&mut be);
+    // size = bytes significativos
+    let mut size = 32usize;
+    while size > 0 && be[32 - size] == 0 {
+        size -= 1;
+    }
+    if size == 0 {
+        return 0;
+    }
+    let word: u32 = if size <= 3 {
+        // target cabe en `size` bytes bajos -> alinear a 3 bytes
+        let mut buf = [0u8; 8];
+        buf[8 - size..].copy_from_slice(&be[32 - size..]);
+        let v = u64::from_be_bytes(buf) << (8 * (3 - size));
+        (v & 0x007F_FFFF) as u32
+    } else {
+        // top 3 bytes SIGNIFICATIVOS = target >> 8*(size-3) (< 2^24)
+        let w256 = target >> (8 * (size - 3));
+        let mut wb = [0u8; 32];
+        w256.to_big_endian(&mut wb);
+        let mut w = u32::from_be_bytes([0, wb[29], wb[30], wb[31]]);
+        if w & 0x0080_0000 != 0 {
+            w >>= 8;
+            size += 1;
+        }
+        w & 0x007F_FFFF
+    };
+    ((size as u32) << 24) | word
+}
+
+fn pow_ok(header: &[u8], bits: u32) -> bool {
+    let h = sha256d(header);
+    U256::from_big_endian(&h) <= target_from_bits(bits)
+}
+
+fn u256_as_u512(x: U256) -> U512 {
+    let mut w = [0u64; 8];
+    w[..4].copy_from_slice(&x.0);
+    U512(w)
+}
+
+fn daa_bits(prev_bits: u32, t_old: u64, t_new: u64,
+            retarget_interval: u64, block_time: u64) -> u32 {
+    let target_timespan = retarget_interval * block_time;
+    let old = target_from_bits(prev_bits);
+    let actual = (t_new as i128 - t_old as i128)
+        .clamp((target_timespan / 4) as i128, (target_timespan * 4) as i128);
+    // new_target = old * actual / target_timespan  (U512 para no desbordar)
+    let num = u256_as_u512(old) * U512::from(actual as u64);
+    let new = num / U512::from(target_timespan);
+    let capped = if new > u256_as_u512(U256_MAX) {
+        u256_as_u512(U256_MAX)
+    } else {
+        new
+    };
+    let mut be = [0u8; 64];
+    capped.to_big_endian(&mut be);
+    let t256 = U256::from_big_endian(&be[32..]);
+    bits_from_target(t256)
+}
+
+fn required_bits(height: u64, blocks: &[Block], p: &Params) -> u32 {
+    if height == 0 {
+        return genesis_bits(p.genesis_work);
+    }
+    let prev = &blocks[(height - 1) as usize];
+    if p.testnet || height % p.retarget_interval != 0 {
+        return prev.bits;
+    }
+    let t_old = blocks[(height - p.retarget_interval) as usize].timestamp;
+    daa_bits(prev.bits, t_old, prev.timestamp, p.retarget_interval, p.block_time)
+}
+
+fn genesis_bits(work: u32) -> u32 {
+    bits_from_target(U256_MAX >> work)
 }
 
 fn merkle_root(txids: &[[u8; 32]]) -> [u8; 32] {
@@ -216,16 +306,16 @@ struct Block {
     timestamp: u64,
     prev_hash: [u8; 32],
     merkle_root: [u8; 32],
-    difficulty: u8,
-    header: Vec<u8>, // 85 bytes
+    bits: u32,
+    header: Vec<u8>, // 88 bytes
     txs: Vec<Tx>,
 }
 
 fn parse_block(buf: &[u8]) -> Result<Block, String> {
-    if buf.len() < 85 {
+    if buf.len() < 88 {
         return Err("bloque truncado".into());
     }
-    let mut c = Cursor { buf, pos: 85 };
+    let mut c = Cursor { buf, pos: 88 };
     let tx_count = c.varint()? as usize;
     let mut txs = Vec::with_capacity(tx_count.min(1_000_000));
     for _ in 0..tx_count {
@@ -236,8 +326,8 @@ fn parse_block(buf: &[u8]) -> Result<Block, String> {
         timestamp: u64::from_be_bytes(buf[4..12].try_into().unwrap()),
         prev_hash: buf[12..44].try_into().unwrap(),
         merkle_root: buf[44..76].try_into().unwrap(),
-        difficulty: buf[84],
-        header: buf[..85].to_vec(),
+        bits: u32::from_be_bytes(buf[84..88].try_into().unwrap()),
+        header: buf[..88].to_vec(),
         txs,
     })
 }
@@ -291,26 +381,43 @@ fn main() {
         exit(2);
     }
     let mut p = Params {
-        subsidy: 150,
-        halving_interval: 105_120,
+        subsidy: 100,
+        halving_interval: 157_680,
         max_money: 31_000_000,
         maturity: 100,
         algo: "mldsa65".to_string(),
+        retarget_interval: 144,
+        block_time: 600,
+        genesis_work: 20,
+        testnet: false,
     };
     let mut i = 3;
     while i < args.len() {
-        if args[i] == "--algo" {
-            if let Some(v) = args.get(i + 1) {
-                p.algo = v.clone();
+        if args[i] == "--testnet" {
+            p.testnet = true;
+            i += 1;
+            continue;
+        }
+        match args[i].as_str() {
+            "--algo" => {
+                if let Some(v) = args.get(i + 1) {
+                    p.algo = v.clone();
+                }
             }
-        } else {
-            let val = args.get(i + 1).and_then(|s| s.parse::<u64>().ok());
-            match args[i].as_str() {
-                "--subsidy" => p.subsidy = val.unwrap_or(p.subsidy),
-                "--halving" => p.halving_interval = val.unwrap_or(p.halving_interval),
-                "--max-money" => p.max_money = val.unwrap_or(p.max_money),
-                "--maturity" => p.maturity = val.unwrap_or(p.maturity),
-                _ => {}
+            _ => {
+                let val = args.get(i + 1).and_then(|s| s.parse::<u64>().ok());
+                match args[i].as_str() {
+                    "--subsidy" => p.subsidy = val.unwrap_or(p.subsidy),
+                    "--halving" => p.halving_interval = val.unwrap_or(p.halving_interval),
+                    "--max-money" => p.max_money = val.unwrap_or(p.max_money),
+                    "--maturity" => p.maturity = val.unwrap_or(p.maturity),
+                    "--retarget" => p.retarget_interval = val.unwrap_or(p.retarget_interval),
+                    "--block-time" => p.block_time = val.unwrap_or(p.block_time),
+                    "--genesis-work" => {
+                        p.genesis_work = val.unwrap_or(p.genesis_work as u64) as u32
+                    }
+                    _ => {}
+                }
             }
         }
         i += 2;
@@ -418,8 +525,16 @@ fn main() {
             exit(1);
         }
 
-        // 2) PoW
-        if !has_pow(&block.header, block.difficulty) {
+        // 2) DAA + PoW: bits exigidos por consenso y target valido
+        let expected_bits = required_bits(n as u64, &blocks, &p);
+        if block.bits != expected_bits {
+            eprintln!(
+                "bloque {}: dificultad invalida (bits={:#x} requerido={:#x})",
+                block.index, block.bits, expected_bits
+            );
+            exit(1);
+        }
+        if !pow_ok(&block.header, block.bits) {
             eprintln!("bloque {}: PoW insuficiente", block.index);
             exit(1);
         }

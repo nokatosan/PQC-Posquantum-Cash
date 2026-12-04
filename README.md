@@ -2,9 +2,9 @@
 
 Cadena de bloques estilo Bitcoin — **"poscuantia cash"** — con todas las
 firmas y claves en **ML-DSA (FIPS 204, poscuántica)**, direcciones
-SHA3-256, consenso binario canónico, emisión por minería con halving,
-grants premine anclados al génesis y validación completa en Rust
-(`pqcc-check`).
+SHA3-256, consenso binario canónico, emisión por minería con halving
+y **DAA de dificultad** (target compacto estilo nBits), grants premine
+anclados al génesis y validación completa en Rust (`pqcc-check`).
 
 > Nombre del proyecto: **PQC poscuantia cash**.
 > Identificador técnico (rutas/CLI): `pqcc` / `pqcc-check`.
@@ -50,6 +50,10 @@ block_hash`. Reglas:
 - **Doble gasto**: rechazado intra-tx, intra-bloque y contra mempool.
 - **Conservación**: `outputs <= inputs` por tx; coinbase `<= subsidy+fees`.
 - **Madurez**: coinbase inmaduro (<100 bloques) no gastable.
+- **DAA en consenso**: cada bloque lleva `bits` (target compacto u32,
+  estilo nBits de Bitcoin). Python y Rust exigen `bits` = el calculado
+  por la regla de retarget y `hash(header) <= target_from_bits(bits)`.
+  Un bloque con PoW válido pero `bits` incorrecto es rechazado.
 - **Firmas**: cada input verifica ML-DSA sobre `SHA256(txbody)` y la
   pubkey debe hashear (SHA3-256) a la dirección del UTXO.
 - **Canonicalidad**: txid/sighash/merkle/block_hash solo sobre bytes de
@@ -73,14 +77,37 @@ block_hash`. Reglas:
 
 | Parámetro | Default | Bitcoin |
 |---|---|---|
-| Subsidio inicial | 150 | 50 BTC |
-| Halving | cada 105.120 bloques (~2 años) | cada 210.000 (~4 años) |
+| Subsidio inicial | 100 | 50 BTC |
+| Halving | cada 157.680 bloques (**3 años**) | cada 210.000 (~4 años) |
 | Tope | 31.000.000 | 21.000.000 |
 | Madurez coinbase | 100 bloques | 100 bloques |
+| Tiempo objetivo/bloque | 600 s (10 min) | 600 s |
 
-`subsidy(h) = min(150 >> (h/105120), 31M - supply)`. Las fees se
-reciclan. Overrides de prueba: `PQCC_SUBSIDY`, `PQCC_HALVING_INTERVAL`,
-`PQCC_MAX_MONEY`, `PQCC_MATURITY`, `PQCC_LOCK_SECONDS`, `PQCC_DIFFICULTY`.
+`subsidy(h) = min(100 >> (h/157680), 31M - supply)`. Las fees se
+reciclan. 157.680 × 600 s = 94.608.000 s ≈ 3 años.
+
+Overrides de prueba: `PQCC_SUBSIDY`, `PQCC_HALVING_INTERVAL`,
+`PQCC_MAX_MONEY`, `PQCC_MATURITY`, `PQCC_LOCK_SECONDS`,
+`PQCC_BLOCK_TIME`, `PQCC_RETARGET`, `PQCC_GENESIS_WORK`,
+`PQCC_TESTNET`.
+
+## DAA — ajuste dinámico de dificultad
+
+Regla de consenso (idéntica en `chain.py` y `main.rs`):
+
+- El header lleva `bits: u32` — target compacto estilo nBits
+  (`codec.target_from_bits` / `bits_from_target`). PoW válido sii
+  `SHA256d(header) <= target`.
+- Cada `RETARGET_INTERVAL = 144` bloques (1 día a 600 s/bloque →
+  `TARGET_TIMESPAN = 86.400 s`) se recalcula:
+  `new_target = old_target * clamp(actual_timespan, span/4, span*4) / span`,
+  aplicado en alturas múltiplo de 144 usando los timestamps de los
+  bloques `h-144` y `h-1`. Cambio máximo de dificultad: **×4 por ventana**.
+- Fuera de ventana, `bits` debe ser idéntico al del bloque anterior.
+- **`PQCC_TESTNET=1`** (explícito, nunca silencioso): desactiva el DAA
+  y fija `bits` al del bloque anterior — útil para tests rápidos.
+  `pqcc-check --testnet` replica el modo. `PQCC_GENESIS_WORK` fija el
+  trabajo del genesis (default 20 → ~2²⁰ hashes).
 
 ## Limitaciones del MVP
 
