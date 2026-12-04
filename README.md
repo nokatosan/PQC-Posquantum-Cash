@@ -12,6 +12,7 @@ en Rust (`pqcc-check`).
 > `pqcc-check`. Las siglas PQC coinciden con el prefijo técnico por
 > convención; el código no cambia.
 
+Whitepaper técnico: **[WHITEPAPER.md](WHITEPAPER.md)**.
 Guía de ejecución paso a paso: **[PRUEBAS.md](PRUEBAS.md)**.
 Especificación del bloque génesis: **[docs/GENESIS.md](docs/GENESIS.md)**.
 
@@ -29,9 +30,11 @@ pqcc/                  # nodo y cadena (Python)
 rust/
   src/main.rs          # pqcc-check: verificador independiente en Rust
 tests/
-  test_consensus.py    # tests de consenso (emision, halving, DAA, grants)
+  test_consensus.py    # tests de consenso (emision, halving, DAA, grants, genesis)
+  test_p2p.py          # integracion P2P real entre dos nodos TCP
 docs/
   GENESIS.md           # especificacion y reproduccion del bloque genesis
+WHITEPAPER.md          # documento tecnico del proyecto
 ```
 
 ### Separacion codigo / datos
@@ -124,6 +127,14 @@ que:
 compromete los bits del genesis criptograficamente via `prev_hash` del
 bloque 1 y el DAA propaga desde ellos. Especificacion completa y
 reproduccion: **[docs/GENESIS.md](docs/GENESIS.md)**.
+
+El genesis se crea automaticamente la primera vez que se instancia
+`Blockchain` sobre un datadir vacio (cualquier comando `info`, `mine`,
+`balance`, etc.). Por eso `mine --blocks 1` en un datadir nuevo produce
+**génesis + bloque 1** (height=1); el bloque 0 nunca se mina "a mano".
+`PQCC_GENESIS_MSG` (opcional, max 120 chars, sin `;`) se incrusta como
+`;msg:<texto>` en el `data` del coinbase — definirlo junto con los
+grants **antes** del primer comando sobre el datadir.
 
 **Implicacion para la red**: como el genesis es autodeclarado, dos
 nodos que minaran el suyo producirian `block_hash` distintos y NO
@@ -330,14 +341,17 @@ los nodos; `verify` las recibe como argumentos desde `node.py`. Solo
 
 ```bash
 pip install -r requirements.txt     # pqcrypto (ML-DSA)
-python -m unittest tests.test_consensus -v   # 12 tests de consenso
+python -m unittest discover tests -v   # 17 tests
 cd rust && cargo build --release    # o .\build.bat en Windows
 ```
 
 Los tests cubren: subsidy inicial 100, calendario de halving, tope
 MAX_MONEY, DAA neutral/subida/bajada/clamp x4, roundtrip bits<->target,
 mineria con retarget + validacion, rechazo de `bits` incorrectos con
-PoW valido, y rechazo de grants alterados por commitment.
+PoW valido, genesis con `PQCC_GENESIS_MSG`, grants bloqueados tras
+genesis, divergencia de bloque 0, grants alterados por commitment, y
+**sincronizacion P2P real** entre dos nodos (descarga desde el bloque
+0, verificacion con `pqcc-check`, rechazo de grants distintos).
 
 Guia de ejecucion completa (wallet + grants + verify):
 **[PRUEBAS.md](PRUEBAS.md)**.
@@ -355,11 +369,12 @@ Guia de ejecucion completa (wallet + grants + verify):
       (max 120 chars, sin `;`) se incrusta como `;msg:<texto>` en el
       `data` del coinbase — definirlo ANTES del primer minado de
       mainnet junto con los grants.
-- [ ] Antes del lanzamiento mainnet: fijar `pqcc_grants.json` publico
-      (los 2 grants del creador), minar el genesis con
-      `PQCC_GENESIS_WORK` y `PQCC_GENESIS_MSG` definitivos, publicar el
-      seed (`node --listen`) y el `pqcc_grants.json` para que los peers
-      puedan validar el commitment.
+- [x] Genesis de mainnet creado con los 2 grants (10.000 PQC x1 ano,
+      1.000.000 PQC x3 anos) y mensaje `PQCC_GENESIS_MSG` — commitment
+      `grants:622e20a0...` en el `data` del coinbase, verificado con
+      `pqcc-check`. **Inmutable: no regenerar.**
+- [ ] Publicar: seed `node --listen` con el datadir de mainnet, el
+      `pqcc_grants.json` publico para los peers, y la IP:PUERTO del seed.
 - [ ] Release binaria: `cargo build --release` en `rust/` produce
       `pqcc-check`; el resto es Python puro (`requirements.txt`:
       `pqcrypto`).
