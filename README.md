@@ -1,13 +1,16 @@
-# PQC poscuantia cash (pqcc)
+# PosQuantum Cash (PQC) — `pqcc`
 
-Cadena de bloques estilo Bitcoin — **"poscuantia cash"** — con todas las
-firmas y claves en **ML-DSA (FIPS 204, poscuántica)**, direcciones
-SHA3-256, consenso binario canónico, emisión por minería con halving
-y **DAA de dificultad** (target compacto estilo nBits), grants premine
-anclados al génesis y validación completa en Rust (`pqcc-check`).
+Cadena de bloques estilo Bitcoin — **PosQuantum Cash** — con todas las
+firmas y claves en **ML-DSA (FIPS 204, criptografía post-cuántica)**,
+direcciones SHA3-256, consenso binario canónico, emisión por minería
+con halving y **DAA de dificultad** (target compacto estilo nBits),
+grants premine anclados al génesis y validación completa en Rust
+(`pqcc-check`).
 
-> Nombre del proyecto: **PQC poscuantia cash**.
-> Identificador técnico (rutas/CLI): `pqcc` / `pqcc-check`.
+> **Nombre público del proyecto: PosQuantum Cash — siglas: PQC.**
+> Identificador técnico interno (rutas/CLI/paquete): `pqcc` /
+> `pqcc-check`. Las siglas PQC coinciden por casualidad con el prefijo
+> técnico; el código no cambia.
 
 Guía de ejecución: **[PRUEBAS.md](PRUEBAS.md)**.
 

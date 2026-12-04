@@ -1,4 +1,4 @@
-# PRUEBAS — PQC poscuantia cash (pqcc)
+# PRUEBAS — PosQuantum Cash (PQC) / `pqcc`
 
 Guía paso a paso. Modelo de emisión: **liberación por minería +
 halving cada 3 años**, subsidy inicial **100**, tope **31.000.000**,
